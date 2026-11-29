@@ -23,8 +23,8 @@ def filters_to_fft(filters:torch.Tensor, H: int, W: int) -> torch.Tensor:
     padded = filters.new_zeros(K, H, W)
     padded[:, :h, :w] = filters
     # フィルタの中心(h//2, w//2) を原点に移す
-    padded = torch.roll(padded, shift=(-(h // 2), -(w // 2)), dims=(1, 2))
-    return torch.fft.rfft2(padded)
+    padded = torch.roll(padded, shifts=(-(h // 2), -(w // 2)), dims=(1, 2))
+    return torch.fft.fft2(padded)
 
 
 def apply_D(x: torch.Tensor, Dhat:torch.Tensor) -> torch.Tensor:
