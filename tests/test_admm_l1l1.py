@@ -7,7 +7,7 @@ torch.set_default_dtype(torch.float64)
 
 
 def _run(lam=0.05, rho=1.0, n_iter=200):
-    """64×64 のランダム画像とランダム辞書で ADMM を回す"""
+    """64x64 のランダム画像とランダム辞書で ADMM を回す"""
     g = torch.Generator().manual_seed(0)
     Dhat = filters_to_fft(torch.randn(8, 7, 7, generator=g) * 0.1, 64, 64)
     s = torch.rand(1, 1, 64, 64, generator=g)
@@ -40,3 +40,21 @@ def test_dual_variable_bounds():
     tol = 1e-9
     assert all(v <= 1 / rho + tol for v in hist["u0_max"])
     assert all(v <= lam / rho + tol for v in hist["u1_max"])
+
+
+def test_impulse_lowpass_map():
+    """インパルスフィルタ + 勾配ペナルティ版でも、主残差が収束し双対変数が上限内に収まる"""
+    lam, rho, mu = 0.05, 1.0, 5.0
+    g = torch.Generator().manual_seed(0)
+    filters = torch.randn(8, 7, 7, generator=g) * 0.1
+    delta = torch.zeros(1, 7, 7)
+    delta[0, 3, 3] = 1.0
+    Dhat = filters_to_fft(torch.cat([delta, filters]), 64, 64)
+    s = torch.rand(1, 1, 64, 64, generator=g)
+    wl1 = torch.tensor([0.0] + [1.0] * 8)
+    wgr = torch.tensor([1.0] + [0.0] * 8)
+    _, _, hist = admm_l1l1(s, Dhat, lam=lam, rho=rho, n_iter=200, mu=mu, wl1=wl1, wgr=wgr)
+    assert hist["obj"][-1] < hist["obj"][0]
+    assert hist["r0"][-1] < 0.01 * hist["r0"][0]
+    assert all(v <= 1 / rho + 1e-9 for v in hist["u0_max"])
+    assert all(v <= lam / rho + 1e-9 for v in hist["u1_max"])

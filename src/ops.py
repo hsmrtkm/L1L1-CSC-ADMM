@@ -11,7 +11,7 @@ CSC で使う基本演算(FFT による畳み込み D とその随伴 Dᵀ、ソ
 import torch
 
 
-def filters_to_fft(filters:torch.Tensor, H: int, W: int) -> torch.Tensor:
+def filters_to_fft(filters: torch.Tensor, H: int, W: int) -> torch.Tensor:
     """フィルタを画像サイズまでゼロ埋めし、中心を原点に移してから FFT する。
 
     中心を原点 (0, 0) に移さないと、再構成画像が半フィルタ分ずれる。
@@ -22,29 +22,38 @@ def filters_to_fft(filters:torch.Tensor, H: int, W: int) -> torch.Tensor:
 
     padded = filters.new_zeros(K, H, W)
     padded[:, :h, :w] = filters
-    # フィルタの中心(h//2, w//2) を原点に移す
+    # フィルタの中心 (h//2, w//2) を原点 (0, 0) へ巡回シフト
     padded = torch.roll(padded, shifts=(-(h // 2), -(w // 2)), dims=(1, 2))
     return torch.fft.fft2(padded)
 
 
-def apply_D(x: torch.Tensor, Dhat:torch.Tensor) -> torch.Tensor:
+def apply_D(x: torch.Tensor, Dhat: torch.Tensor) -> torch.Tensor:
     """D x = Σ_k d_k * x_k を計算する。 (B, K, H, W) -> (B, 1, H, W)"""
-    xhat = torch.fft.fft2(x)
-# (B, K, H, W)
-    shat = (Dhat.unsqueeze(0) * xhat).sum(dim=1, keepdim=True) # K 方向に緩和
+    xhat = torch.fft.fft2(x)                                  # (B, K, H, W)
+    shat = (Dhat.unsqueeze(0) * xhat).sum(dim=1, keepdim=True)  # K 方向に和
     return torch.fft.ifft2(shat).real
-
 
 
 def apply_Dt(y: torch.Tensor, Dhat: torch.Tensor) -> torch.Tensor:
     """随伴 Dᵀ y を計算する。 (B, 1, H, W) -> (B, K, H, W)"""
-    yhat = torch.fft.fft2(y)
-# (B, 1, H, W)
-    xhat = Dhat.conj().unsqueeze(0) * yhat
-# 共役を掛ける(和はとらない)
+    yhat = torch.fft.fft2(y)                                  # (B, 1, H, W)
+    xhat = Dhat.conj().unsqueeze(0) * yhat                    # 共役を掛ける(和はとらない)
     return torch.fft.ifft2(xhat).real
 
 
 def soft_threshold(v: torch.Tensor, tau) -> torch.Tensor:
     """ソフトしきい値 S_τ(v) = sign(v) · max(|v| - τ, 0)"""
     return torch.sign(v) * torch.clamp(v.abs() - tau, min=0.0)
+
+
+def grad_fft_sq(H: int, W: int, device=None) -> torch.Tensor:
+    """勾配演算子 G0(縦の差分)・G1(横の差分)の GᵀG の周波数応答 Σ_i |Ĝ_i|²。
+
+    巡回境界の前進差分 (G_i x)[n] = x[n+1] - x[n] を使う。
+    返り値: (H, W) 実数。周波数 0(直流)では 0、高周波ほど大きい。
+    """
+    ky = torch.arange(H, device=device, dtype=torch.get_default_dtype())
+    kx = torch.arange(W, device=device, dtype=torch.get_default_dtype())
+    gy = 2 - 2 * torch.cos(2 * torch.pi * ky / H)          # |1 − e^{−j2πk/H}|²
+    gx = 2 - 2 * torch.cos(2 * torch.pi * kx / W)
+    return gy[:, None] + gx[None, :]

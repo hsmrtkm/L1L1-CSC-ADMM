@@ -18,3 +18,4 @@ Pytorch,pytestは各PCで個別にインストール
 
 ## 参考文献
 - B. Wohlberg, "Efficient Algorithms for Convolutional Sparse Representations"
+- B. Wohlberg, "CONVOLUTIONAL SPARSE REPRESENTATIONS AS AN IMAGE MODEL FOR IMPULSE NOISE RESTORATION"

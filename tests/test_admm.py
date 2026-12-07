@@ -58,3 +58,40 @@ def test_solve_x_matches_dense_solve():
     x_dense = torch.linalg.solve(D.T @ D + torch.eye(n), b.flatten())
     x_fft = solve_x(b, Dhat).flatten()
     assert torch.allclose(x_fft, x_dense, atol=1e-8)
+
+
+def test_solve_x_with_diag_matches_dense_solve():
+    """対角 Λ ≠ I の場合も、行列を作って解いた答えと一致する(勾配ペナルティ付きの x 更新)"""
+    from src.ops import grad_fft_sq
+    K, H, W = 3, 6, 5
+    g = torch.Generator().manual_seed(2)
+    Dhat = filters_to_fft(torch.randn(K, 3, 3, generator=g), H, W)
+    n = K * H * W
+
+    # Λ = I + c·GᵀG を先頭のマップだけにかける
+    wgr = torch.tensor([1.0, 0.0, 0.0])
+    diag = 1 + 0.7 * wgr[:, None, None] * grad_fft_sq(H, W)[None]
+
+    eye = torch.eye(n).reshape(n, 1, K, H, W)
+    D = torch.stack([apply_D(e, Dhat).flatten() for e in eye], dim=1)
+    # Λ も行列として作る(周波数領域の対角を空間領域に戻す)
+    L = torch.stack([
+        torch.fft.ifft2(diag * torch.fft.fft2(e[0])).real.flatten() for e in eye
+    ], dim=1)
+
+    b = torch.randn(1, K, H, W, generator=g)
+    x_dense = torch.linalg.solve(D.T @ D + L, b.flatten())
+    x_fft = solve_x(b, Dhat, diag).flatten()
+    assert torch.allclose(x_fft, x_dense, atol=1e-8)
+
+
+def test_grad_fft_sq_matches_finite_difference():
+    """grad_fft_sq が、巡回差分 GᵀG を FFT で掛けたものと一致する"""
+    from src.ops import grad_fft_sq
+    H, W = 8, 6
+    x = torch.randn(H, W)
+    gy = torch.roll(x, -1, dims=0) - x
+    gx = torch.roll(x, -1, dims=1) - x
+    GtGx = (torch.roll(gy, 1, dims=0) - gy) + (torch.roll(gx, 1, dims=1) - gx)
+    via_fft = torch.fft.ifft2(grad_fft_sq(H, W) * torch.fft.fft2(x)).real
+    assert torch.allclose(GtGx, via_fft, atol=1e-10)
