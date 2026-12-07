@@ -18,3 +18,8 @@ data/*
 # OS・エディタ
 .DS_Store
 .vscode/
+
+# Claude Code 用の資料(手元だけで使う)
+CLAUDE.md
+HANDOFF.md
+reference_impl/
