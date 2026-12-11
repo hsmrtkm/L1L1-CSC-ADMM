@@ -1,0 +1,61 @@
+{
+  "args": {
+    "train_dir": "data/Train400",
+    "n_val": 10,
+    "split_seed": 0,
+    "val_seed": 0,
+    "rate": 0.3,
+    "dict": "dictionaries/G_12x12x36_proj.npy",
+    "lam": [
+      1.75,
+      2.25
+    ],
+    "mu": [
+      10.0,
+      30.0
+    ],
+    "rho": 10.0,
+    "n_iter": 200,
+    "device": null,
+    "out": "results/tune_admm_r30_fine2"
+  },
+  "val_paths": [
+    "test_035.png",
+    "test_045.png",
+    "test_156.png",
+    "test_175.png",
+    "test_215.png",
+    "test_238.png",
+    "test_249.png",
+    "test_258.png",
+    "test_288.png",
+    "test_304.png"
+  ],
+  "grid": [
+    {
+      "lam": 1.75,
+      "mu": 10.0,
+      "psnr": 25.869189597192143
+    },
+    {
+      "lam": 2.25,
+      "mu": 10.0,
+      "psnr": 27.579027534423552
+    },
+    {
+      "lam": 1.75,
+      "mu": 30.0,
+      "psnr": 26.263097778791614
+    },
+    {
+      "lam": 2.25,
+      "mu": 30.0,
+      "psnr": 27.662836890838797
+    }
+  ],
+  "best": {
+    "lam": 2.25,
+    "mu": 30.0,
+    "psnr": 27.662836890838797
+  }
+}
