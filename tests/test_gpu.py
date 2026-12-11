@@ -12,7 +12,7 @@ from src.admm import admm_l1l1
 from src.noise import add_salt_and_pepper
 from src.ops import filters_to_fft
 from src.unfolded import UnfoldedL1L1
-from tests.test_unfolded import _problem
+from test_unfolded import _problem          # 同じ tests/ フォルダのテスト用の問題を使う
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="GPU(CUDA)がない")
 
