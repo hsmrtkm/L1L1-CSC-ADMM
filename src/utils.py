@@ -23,7 +23,12 @@ def load_dictionary(path: str) -> torch.Tensor:
 def psnr(x: torch.Tensor, ref: torch.Tensor) -> float:
     """PSNR [dB](画素値の範囲は 0〜1 とする)"""
     mse = torch.mean((x.clamp(0, 1) - ref) ** 2).item()
-    return 10 * np.log10(1.0 / mse)
+    return float(10 * np.log10(1.0 / mse))
+
+
+def psnr_mean(x: torch.Tensor, ref: torch.Tensor) -> float:
+    """バッチ (B, 1, H, W) の 1 枚ずつの PSNR [dB] の平均(psnr はバッチ全体の MSE から計算するので値が違う)"""
+    return sum(psnr(x[i], ref[i]) for i in range(x.shape[0])) / x.shape[0]
 
 
 def ssim(x: torch.Tensor, ref: torch.Tensor) -> float:

@@ -103,6 +103,7 @@ GPU があれば自動で CUDA を使い、なければ CPU で動く。
 !git clone <このリポジトリの URL>
 %cd L1L1-CSC-ADMM
 !pip install -q pytest
+!python -m experiments.download_data         # data/Train400・Set12・BSD68 を取ってくる(数秒)
 !python -m pytest -q                       # tests/test_gpu.py も含めて全部 passed になるか確認
 !python -m experiments.run_baseline --image data/camera.png --rate 0.3
 ```
@@ -154,9 +155,11 @@ python -m pytest -q
 - `tests/test_convergence.py` : 収束判定。許容誤差なしなら全反復を回す、判定しても $x$ が変わらない、止まった時点で両方の残差が許容誤差以下、許容誤差を厳しくすると反復が増え目的関数が収束値に近づく、双対残差が定義どおり
 - `tests/test_noise.py` : ノイズ率と値、同じ seed で同じノイズ、入力を書き換えない
 - `tests/test_unfolded.py` : 深層展開ネットワーク。学習前は T 回で止めた `admm_l1l1` と一致、層ごとの ρ、勾配、パディング、フィルタの射影
+- `tests/test_data.py` : パッチの切り出し(枚数と中身)、データ拡張の 8 通り、学習用・検証用の分割、`psnr_mean`
+- `tests/test_train.py` : 学習スクリプトが小さな人工データで数ステップ回って保存できる、学習前の検証 PSNR が従来 ADMM(T 回)と同じ
 - `tests/test_gpu.py` : GPU で CPU と同じ結果になるか(ノイズ、`admm_l1l1`、深層展開の出力と勾配)。GPU がないとスキップ
 
-現在 35 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 3、test_unfolded 8、test_gpu 3)。全部で 20 秒ほどかかる。GPU がない PC では `32 passed, 3 skipped` が正常。
+現在 46 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 6、test_unfolded 8、test_data 6、test_train 2、test_gpu 3)。全部で 20 秒ほどかかる。GPU がない PC では `43 passed, 3 skipped` が正常。
 
 ### 動作確認(ランダムな問題で ADMM を回す)
 
@@ -219,6 +222,36 @@ python -m experiments.run_baseline --image data/camera.png --n_iter 2000 --eps_a
 | `--eps_abs 1e-6 --eps_rel 1e-3` | 496 で収束 | 26.21 | 0.768 |
 | `--eps_abs 1e-6 --eps_rel 1e-4` | 775 で収束 | 26.21 | 0.768 |
 
+### 深層展開ネットワークの学習
+
+```bash
+python -m experiments.download_data                                     # 最初に 1 回
+python -m experiments.train_unfolded --rate 0.3 --out results/unfolded_T10_r30          # (a) 30% 専用
+python -m experiments.train_unfolded --rate_range 0.1 0.5 --out results/unfolded_T10_r10-50  # (b) 10〜50%
+```
+
+Train400 から `--n_val` 枚(既定 10 枚)を検証用に分け、残り 390 枚から 64×64 のパッチをストライド 10 で全部切り出す(56,160 枚。バッチ 8 で 1 エポック 7,020 ステップ)。
+バッチごとに反転・回転のデータ拡張とノイズ付加(毎回新しいノイズ)をし、MSE を Adam で小さくしてからフィルタを射影する。
+学習前と各エポックの終わりに、検証用画像の全体で PSNR を計算する(ノイズの seed は固定)。
+学習前の値は「T 回で止めた従来 ADMM」と同じ。主な引数(すべては `--help`):
+
+| 引数 | 既定値 | 意味 |
+|---|---|---|
+| `--rate` / `--rate_range MIN MAX` | 0.3 / なし | 学習のノイズ率。`--rate_range` を指定すると 1 枚ごとに一様乱数 |
+| `--T` | 10 | 層数 |
+| `--shared` | なし | λ・μ・ρ を全層で共有(省略時は層ごと) |
+| `--lam`, `--mu`, `--rho` | 2.5, 10, 10 | 初期値 |
+| `--dict` | `dictionaries/G_12x12x36_proj.npy` | 辞書の初期値 |
+| `--epochs` | 1 | エポック数(仮) |
+| `--max_steps` | なし | この回数で打ち切る(動作確認用) |
+| `--batch`, `--patch`, `--stride` | 8, 64, 10 | バッチ、パッチの大きさ、切り出しの間隔 |
+| `--lr_scalar`, `--lr_filter` | 1e-2, 1e-4 | λ・μ・ρ とフィルタの学習率 |
+| `--no_aug` | なし | データ拡張をしない |
+| `--n_val`, `--val_rates`, `--val_seed` | 10, 自動, 0 | 検証の枚数・ノイズ率・ノイズの種 |
+| `--device` | 自動 | `cuda` / `cpu` |
+
+保存されるもの:`last.pt`・`best.pt`(最後 / 検証 PSNR が最良のモデル)、`history.json`(損失、検証 PSNR、層ごとの λ・μ・ρ)、`curves.png`。
+
 ## ディレクトリ構成
 
 ```
@@ -227,14 +260,18 @@ L1L1-CSC-ADMM/
 │   ├── ops.py      # FFT による畳み込み D・随伴 Dᵀ、ソフトしきい値、勾配の周波数応答
 │   ├── admm.py     # solve_x(Sherman–Morrison による x 更新)、admm_l1l1(ADMM 本体)
 │   ├── noise.py    # salt & pepper ノイズの付加
+│   ├── unfolded.py # 深層展開ネットワーク UnfoldedL1L1、フィルタの射影
+│   ├── data.py     # 学習データ(検証用の分割、パッチの切り出し、データ拡張)
 │   └── utils.py    # 画像・辞書の読み込み、PSNR / SSIM、画像の保存
 ├── experiments/
 │   ├── check_admm.py    # ランダムな問題での動作確認
-│   └── run_baseline.py  # 1 枚の画像でのノイズ除去実験
+│   ├── run_baseline.py  # 1 枚の画像でのノイズ除去実験
+│   ├── download_data.py # Train400・Set12・BSD68 を DnCNN の GitHub から取得
+│   └── train_unfolded.py # 深層展開ネットワークの学習
 ├── tests/          # pytest のテスト
 ├── dictionaries/   # 学習済み辞書(G_12x12x36.npy: 12×12 のフィルタ 36 枚)
 ├── data/           # 入力画像(git 管理外。各自で置く)
-├── results/        # 実験結果(git 管理外)
+├── results/        # 実験結果(Colab から push するので git で管理)
 ├── conftest.py     # pytest から src を import できるようにするためのファイル
 └── requirements.txt
 ```
