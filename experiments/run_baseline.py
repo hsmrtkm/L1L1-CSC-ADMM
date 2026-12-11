@@ -39,6 +39,7 @@ def parse_args():
     p.add_argument("--eps_abs", type=float, default=None, help="収束判定の絶対許容誤差(省略時は判定しない)")
     p.add_argument("--eps_rel", type=float, default=None, help="収束判定の相対許容誤差(省略時は判定しない)")
     p.add_argument("--seed", type=int, default=0, help="ノイズの乱数の種")
+    p.add_argument("--device", default=None, help="cuda / cpu(省略時は GPU があれば cuda)")
     p.add_argument("--out", default="results/baseline", help="結果の保存先")
     return p.parse_args()
 
@@ -51,7 +52,7 @@ def median(img, size):
 
 def main():
     args = parse_args()
-    device = "cuda" if torch.cuda.is_available() else "cpu"
+    device = args.device or ("cuda" if torch.cuda.is_available() else "cpu")
     os.makedirs(args.out, exist_ok=True)
 
     # 1. 画像の読み込みとノイズ付加

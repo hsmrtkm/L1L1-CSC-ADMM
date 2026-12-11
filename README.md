@@ -76,6 +76,7 @@ $$
 Python 3.10 + PyTorch 2.14 で動作確認済み。
 現在の研究室 PC では NVIDIA ドライバ(CUDA 11.4 相当)が PyTorch の CUDA 13.0 版に対して古く、**GPU は使われず CPU で実行されている**。
 GPU を使うには、ドライバを更新するか、ドライバに合う CUDA 版の PyTorch を入れる。
+現在は GPU での学習に **Google Colab** を使う(下の「Google Colab で GPU を使う」)。
 
 ```bash
 # 仮想環境を作る(場所は任意。例では卒研フォルダ直下に置いている)
@@ -93,6 +94,23 @@ pip install pytest
 
 `requirements.txt` には PyTorch と pytest を含めていない(各 PC で個別にインストールする)。
 GPU があれば自動で CUDA を使い、なければ CPU で動く。
+
+### Google Colab で GPU を使う
+
+「ランタイム → ランタイムのタイプを変更」で GPU を選び、セルで次を実行する。
+
+```bash
+!git clone <このリポジトリの URL>
+%cd L1L1-CSC-ADMM
+!pip install -q pytest
+!python -m pytest -q                       # tests/test_gpu.py も含めて全部 passed になるか確認
+!python -m experiments.run_baseline --image data/camera.png --rate 0.3
+```
+
+- `data/` の画像は git で管理していない(`.gitignore`)ので、クローンしただけでは `data/camera.png` がない。左の「ファイル」から `data/` にアップロードするか、Google Drive に置いて `--image` でそのパスを指定する。
+- Colab には PyTorch・numpy・scipy・scikit-image・matplotlib が最初から入っているので、`pip install -r requirements.txt` はしない(研究室 PC の版に固定されていて、Colab の環境を壊すことがある)。
+- Colab のファイルはランタイムが切れると消える。結果は Google Drive をマウントして(`from google.colab import drive; drive.mount('/content/drive')`)、`--out /content/drive/MyDrive/...` のように Drive に保存する。
+- GPU と CPU では計算の順序が少し違うので、結果は完全には一致しない(倍精度で 1e-8 程度、単精度ではもっと大きい差)。ノイズは CPU の乱数で作ってから GPU に移すので、同じ seed なら GPU でも同じノイズになる。
 
 ## 使い方
 
@@ -113,8 +131,10 @@ python -m pytest -q
 - `tests/test_admm_l1l1.py` : 目的関数の減少、主残差の収束、双対変数の上界 $\|u_0\|_\infty \le 1/\rho$・$\|u_1\|_\infty \le \lambda/\rho$、インパルスフィルタ + 勾配ペナルティ版の収束
 - `tests/test_convergence.py` : 収束判定。許容誤差なしなら全反復を回す、判定しても $x$ が変わらない、止まった時点で両方の残差が許容誤差以下、許容誤差を厳しくすると反復が増え目的関数が収束値に近づく、双対残差が定義どおり
 - `tests/test_noise.py` : ノイズ率と値、同じ seed で同じノイズ、入力を書き換えない
+- `tests/test_unfolded.py` : 深層展開ネットワーク。学習前は T 回で止めた `admm_l1l1` と一致、層ごとの ρ、勾配、パディング、フィルタの射影
+- `tests/test_gpu.py` : GPU で CPU と同じ結果になるか(ノイズ、`admm_l1l1`、深層展開の出力と勾配)。GPU がないとスキップ
 
-現在 24 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 3)。全部で 20 秒ほどかかる。
+現在 35 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 3、test_unfolded 8、test_gpu 3)。全部で 20 秒ほどかかる。GPU がない PC では `32 passed, 3 skipped` が正常。
 
 ### 動作確認(ランダムな問題で ADMM を回す)
 
@@ -143,6 +163,7 @@ python -m experiments.run_baseline --image data/camera.png --n_iter 2000 --eps_a
 | `--eps_abs` | なし | 収束判定の絶対許容誤差(省略時は判定しない。使うなら 1e-6 程度) |
 | `--eps_rel` | なし | 収束判定の相対許容誤差(省略時は判定しない。1e-3 や 1e-4) |
 | `--seed` | 0 | ノイズの乱数の種 |
+| `--device` | 自動 | `cuda` / `cpu`(省略時は GPU があれば `cuda`) |
 | `--out` | `results/baseline` | 結果の保存先 |
 
 処理の流れ: ノイズ付加 → 辞書の先頭にインパルスフィルタを追加 → 境界対策としてフィルタサイズ分だけ反射パディング → ADMM → パディングを切り取って評価。
