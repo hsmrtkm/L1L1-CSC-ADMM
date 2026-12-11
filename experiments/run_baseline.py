@@ -35,7 +35,9 @@ def parse_args():
     p.add_argument("--lam", type=float, default=2.5, help="L1 正則化パラメータ λ")
     p.add_argument("--mu", type=float, default=10.0, help="低周波マップの勾配ペナルティ μ")
     p.add_argument("--rho", type=float, default=10.0, help="ADMM のペナルティ ρ")
-    p.add_argument("--n_iter", type=int, default=200, help="反復回数")
+    p.add_argument("--n_iter", type=int, default=200, help="反復回数(収束判定を使うときは最大の反復回数)")
+    p.add_argument("--eps_abs", type=float, default=None, help="収束判定の絶対許容誤差(省略時は判定しない)")
+    p.add_argument("--eps_rel", type=float, default=None, help="収束判定の相対許容誤差(省略時は判定しない)")
     p.add_argument("--seed", type=int, default=0, help="ノイズの乱数の種")
     p.add_argument("--out", default="results/baseline", help="結果の保存先")
     return p.parse_args()
@@ -73,8 +75,14 @@ def main():
     # 4. ADMM で解く
     t0 = time.time()
     x, Dx, hist = admm_l1l1(s_pad, Dhat, lam=args.lam, rho=args.rho, n_iter=args.n_iter,
-                            mu=args.mu, wl1=wl1, wgr=wgr)
+                            mu=args.mu, wl1=wl1, wgr=wgr, eps_abs=args.eps_abs, eps_rel=args.eps_rel)
     elapsed = time.time() - t0
+    n_run = hist["iter"][-1] + 1                          # 実際に回った反復回数
+    if "eps_pri" in hist:                                 # 収束判定を使ったとき
+        r_last = (hist["r0"][-1] ** 2 + hist["r1"][-1] ** 2) ** 0.5
+        converged = r_last <= hist["eps_pri"][-1] and hist["s"][-1] <= hist["eps_dual"][-1]
+    else:
+        converged = None                                  # 判定していない
 
     # 5. パディングを切り取る
     restored = Dx[..., P:-P, P:-P]
@@ -89,6 +97,8 @@ def main():
         "csc_admm": (psnr(restored, clean), ssim(restored, clean)),
     }
     print(f"rate={args.rate}  lam={args.lam}  mu={args.mu}  rho={args.rho}  n_iter={args.n_iter}  ({elapsed:.1f} s, {device})")
+    if converged is not None:
+        print(f"収束判定: {'収束' if converged else '未収束(最大回数に到達)'}  反復回数 {n_run}")
     print(f"{'method':10s} {'PSNR[dB]':>9s} {'SSIM':>7s}")
     for name, (p, q) in results.items():
         print(f"{name:10s} {p:9.2f} {q:7.4f}")
@@ -100,17 +110,23 @@ def main():
     save_image(lowfreq, f"{args.out}/lowfreq.png")
     save_image(highfreq + 0.5, f"{args.out}/highfreq.png")    # 負の値もあるので 0.5 を足して表示
     with open(f"{args.out}/results.json", "w") as f:
-        json.dump({"args": vars(args), "time_sec": elapsed, "results": results}, f, indent=2)
+        json.dump({"args": vars(args), "time_sec": elapsed, "n_iter_run": n_run,
+                   "converged": converged, "results": results}, f, indent=2)
 
+    it = hist["iter"]
     fig, ax = plt.subplots(1, 2, figsize=(9, 3.5))
-    ax[0].plot(hist["obj"])
+    ax[0].plot(it, hist["obj"])
     ax[0].set_title("objective")
-    ax[1].semilogy(hist["r0"], label="r0")
-    ax[1].semilogy(hist["r1"], label="r1")
-    ax[1].set_title("primal residual")
-    ax[1].legend()
+    ax[1].semilogy(it, hist["r0"], label="r0 (primal)")
+    ax[1].semilogy(it, hist["r1"], label="r1 (primal)")
+    ax[1].semilogy(it, hist["s"], label="s (dual)")
+    if "eps_pri" in hist:                                 # 許容誤差も点線で描く
+        ax[1].semilogy(it, hist["eps_pri"], "k--", lw=0.8, label="eps_pri")
+        ax[1].semilogy(it, hist["eps_dual"], "k:", lw=0.8, label="eps_dual")
+    ax[1].set_title("residuals")
+    ax[1].legend(fontsize=7)
     for a in ax:
-        a.set_xlabel("log index (x10 iter)")
+        a.set_xlabel("iteration")
     fig.tight_layout()
     fig.savefig(f"{args.out}/convergence.png", dpi=150)
 

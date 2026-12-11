@@ -22,7 +22,7 @@ $$
 $$
 
 - $w_m$(`wl1`): マップごとの L1 の重み
-- $g_m$(`wgr`): マップごとの勾配ペナルティの重み、$G_i$ は縦・横の差分(巡回境界の前進差分)
+- ${beta}_m$(`wgr`): マップごとの勾配ペナルティの重み、$G_i$ は縦・横の差分(巡回境界の前進差分)
 
 低周波成分の扱いは Wohlberg (IVMSP 2016) / SPORCO の `ConvL1L1Grd` と同じ考え方にしている。
 辞書の先頭に「中心だけ 1」のインパルスフィルタを置き、そのマップ $x_0$ には L1 をかけず($w_0=0$)、
@@ -38,6 +38,38 @@ $$
 | $z_0$ | ソフトしきい値 $S_{1/\rho}(Dx - s + u_0)$ |
 | $z_1$ | ソフトしきい値 $S_{\lambda w_m/\rho}(x + u_1)$ |
 | $u_0, u_1$ | スケーリングした双対変数の更新 |
+
+### 収束判定
+
+`admm_l1l1` に `eps_abs`(絶対許容誤差)・`eps_rel`(相対許容誤差)を渡すと、Boyd ら (2011) の 3.3.1 節の方法で収束を判定し、
+条件を満たした時点で止める(`n_iter` は最大の反復回数になる)。**どちらも渡さなければ判定せず、`n_iter` 回すべて回す(既定)。**
+
+制約を $[D; I]\,x - [z_0; z_1] = [s; 0]$ と見て、次の両方を満たしたら止める。
+
+- 主残差 $\|r\| = \sqrt{\|Dx - s - z_0\|^2 + \|x - z_1\|^2} \le \varepsilon_\mathrm{pri}$(制約がどれだけ破れているか)
+- 双対残差 $\|s_d\| = \rho\,\|D^\top(z_0 - z_0^\mathrm{前回}) + (z_1 - z_1^\mathrm{前回})\| \le \varepsilon_\mathrm{dual}$($z$ がまだ動いているか)
+
+$$
+\varepsilon_\mathrm{pri} = \sqrt{p}\,\varepsilon_\mathrm{abs} + \varepsilon_\mathrm{rel} \max(\|[Dx; x]\|, \|[z_0; z_1]\|, \|s\|), \qquad
+\varepsilon_\mathrm{dual} = \sqrt{n}\,\varepsilon_\mathrm{abs} + \varepsilon_\mathrm{rel}\,\rho\,\|D^\top u_0 + u_1\|
+$$
+
+($p$ は制約の要素数、$n$ は $x$ の要素数)。主残差は毎回調べ、FFT が必要な双対残差は主残差が許容誤差を下回ったときだけ計算する。
+バッチ ($B > 1$) のときはバッチ全体で 1 つの残差として判定する。
+
+**$\varepsilon_\mathrm{abs}$ は小さめ(1e-6 程度)にする。** $\sqrt{p}$ が大きい(256×256 の画像 + パディングで約 1700)ため、
+よく使われる 1e-4 では絶対の部分(約 0.17)が相対の部分より大きくなり、判定が甘くなる。
+
+`history`(戻り値の 3 つ目)の値はすべてリストで、`log_every` 回ごとと最後の 1 回に記録する。
+
+| キー | 内容 |
+|---|---|
+| `"iter"` | 何回目の反復か(0 始まり)。実際に回った回数は `history["iter"][-1] + 1` |
+| `"obj"` | 目的関数の値 |
+| `"r0"`, `"r1"` | 主残差 $\|Dx - s - z_0\|$、$\|x - z_1\|$ |
+| `"s"` | 双対残差 $\|s_d\|$ |
+| `"u0_max"`, `"u1_max"` | $\|u_0\|_\infty$、$\|u_1\|_\infty$ |
+| `"eps_pri"`, `"eps_dual"` | 許容誤差(収束判定を使うときだけ) |
 
 ## 環境構築
 
@@ -78,7 +110,11 @@ python -m pytest -q
 
 - `tests/test_ops.py` : $D$ と $D^\top$ が随伴になっているか、フィルタの中心合わせ、巡回畳み込みとの一致、ソフトしきい値
 - `tests/test_admm.py` : `solve_x` が密行列で解いた結果と一致するか、勾配演算子の周波数応答
-- `tests/test_admm_l1l1.py` : 目的関数の減少、主残差の収束、双対変数の上界 $\|u_0\|_\infty \le 1/\rho$・$\|u_1\|_\infty \le \lambda/\rho$
+- `tests/test_admm_l1l1.py` : 目的関数の減少、主残差の収束、双対変数の上界 $\|u_0\|_\infty \le 1/\rho$・$\|u_1\|_\infty \le \lambda/\rho$、インパルスフィルタ + 勾配ペナルティ版の収束
+- `tests/test_convergence.py` : 収束判定。許容誤差なしなら全反復を回す、判定しても $x$ が変わらない、止まった時点で両方の残差が許容誤差以下、許容誤差を厳しくすると反復が増え目的関数が収束値に近づく、双対残差が定義どおり
+- `tests/test_noise.py` : ノイズ率と値、同じ seed で同じノイズ、入力を書き換えない
+
+現在 24 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 3)。全部で 20 秒ほどかかる。
 
 ### 動作確認(ランダムな問題で ADMM を回す)
 
@@ -90,6 +126,9 @@ python -m experiments.check_admm
 
 ```bash
 python -m experiments.run_baseline --image data/camera.png --rate 0.3 --lam 2.5 --mu 10
+
+# 収束するまで回す(最大 2000 回)
+python -m experiments.run_baseline --image data/camera.png --n_iter 2000 --eps_abs 1e-6 --eps_rel 1e-3
 ```
 
 | 引数 | 既定値 | 意味 |
@@ -100,7 +139,9 @@ python -m experiments.run_baseline --image data/camera.png --rate 0.3 --lam 2.5 
 | `--lam` | 2.5 | L1 正則化パラメータ $\lambda$ |
 | `--mu` | 10.0 | 低周波マップの勾配ペナルティ $\mu$ |
 | `--rho` | 10.0 | ADMM のペナルティ $\rho$ |
-| `--n_iter` | 200 | 反復回数 |
+| `--n_iter` | 200 | 反復回数(収束判定を使うときは最大の反復回数) |
+| `--eps_abs` | なし | 収束判定の絶対許容誤差(省略時は判定しない。使うなら 1e-6 程度) |
+| `--eps_rel` | なし | 収束判定の相対許容誤差(省略時は判定しない。1e-3 や 1e-4) |
 | `--seed` | 0 | ノイズの乱数の種 |
 | `--out` | `results/baseline` | 結果の保存先 |
 
@@ -111,10 +152,10 @@ python -m experiments.run_baseline --image data/camera.png --rate 0.3 --lam 2.5 
 
 | ファイル | 内容 |
 |---|---|
-| `results.json` | 引数、計算時間、各手法の [PSNR, SSIM] |
+| `results.json` | 引数、計算時間、実際の反復回数 `n_iter_run`、収束したか `converged`(判定しないときは `null`)、各手法の [PSNR, SSIM] |
 | `noisy.png` / `restored.png` / `median5.png` | ノイズ画像 / CSC による復元 / メディアン 5×5 |
 | `lowfreq.png` / `highfreq.png` | 低周波成分 $x_0$ / 高周波成分(+0.5 して表示) |
-| `convergence.png` | 目的関数と主残差の推移 |
+| `convergence.png` | 目的関数、主残差 r0・r1、双対残差 s の推移(横軸は反復回数。判定を使ったときは許容誤差も点線で描く) |
 
 #### 結果の例
 
@@ -126,6 +167,14 @@ python -m experiments.run_baseline --image data/camera.png --rate 0.3 --lam 2.5 
 | メディアン 3×3 | 21.48 | 0.657 |
 | メディアン 5×5 | 23.25 | 0.708 |
 | **L1-L1 CSC (ADMM)** | **26.18** | **0.767** |
+
+既定の 200 回では収束していない(最後まで残るのは双対残差)。同じ条件で収束判定を使うと次のとおり:
+
+| 設定 | 反復回数 | PSNR [dB] | SSIM |
+|---|---:|---:|---:|
+| 判定なし(既定) | 200 | 26.18 | 0.767 |
+| `--eps_abs 1e-6 --eps_rel 1e-3` | 496 で収束 | 26.21 | 0.768 |
+| `--eps_abs 1e-6 --eps_rel 1e-4` | 775 で収束 | 26.21 | 0.768 |
 
 ## ディレクトリ構成
 
@@ -169,3 +218,4 @@ L1L1-CSC-ADMM/
 - B. Wohlberg, "Efficient Algorithms for Convolutional Sparse Representations," *IEEE Trans. Image Processing*, 2016.
 - B. Wohlberg, "Convolutional Sparse Representations as an Image Model for Impulse Noise Restoration," *Proc. IEEE IVMSP Workshop*, 2016.
 - SPORCO: https://github.com/bwohlberg/sporco (`ConvL1L1Grd`)
+- S. Boyd, N. Parikh, E. Chu, B. Peleato, and J. Eckstein, "Distributed Optimization and Statistical Learning via the Alternating Direction Method of Multipliers," *Foundations and Trends in Machine Learning*, vol. 3, no. 1, pp. 1–122, 2010.(収束判定:3.3.1 節)

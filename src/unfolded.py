@@ -1,0 +1,123 @@
+"""L1-L1 CSC の ADMM を T 層に展開したネットワーク(深層展開)
+
+1 層 = ADMM の 1 反復(x → z → u)。更新式は src/admm.py の admm_l1l1 と同じ:
+    x  : (DᵀD + Λ) x = Dᵀ(z0 + s − u0) + (z1 − u1)、 Λ = I + (μ/ρ) diag(β) GᵀG
+    z0 = S_{1/ρ}(Dx − s + u0)、 z1_m = S_{λ w_m/ρ}(x_m + u1_m)
+    u0 ← u0 + Dx − s − z0、 u1 ← u1 + x − z1
+学習するもの: 層ごと(または全層共有)の λ・μ・ρ(Softplus で正に保つ)と、全層共有の辞書フィルタ。
+固定するもの: 先頭のインパルスフィルタ(x0 用)、w = [0, 1, …, 1]、β = [1, 0, …, 0]。
+
+学習前(初期値のまま)のネットワークは、同じ値で n_iter = T 回回した admm_l1l1 と一致する。
+"""
+
+import math
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from src.admm import solve_x
+from src.ops import apply_D, apply_Dt, filters_to_fft, grad_fft_sq, soft_threshold
+
+
+def inv_softplus(v: float) -> float:
+    """Softplus の逆関数 log(e^v − 1)。v > 0。大きな v でも桁あふれしない書き方にしている"""
+    return v + math.log(-math.expm1(-v))
+
+
+def project_filters(d: torch.Tensor) -> torch.Tensor:
+    """フィルタ (M, h, w) を「平均 0」→「‖d_m‖ ≤ 1」の順に射影する(各フィルタごと)
+
+    ノルムが 1 以下のフィルタは(平均を引く以外)変えない。順番を逆にするとノルム条件が崩れることがある。
+    """
+    d = d - d.mean(dim=(1, 2), keepdim=True)
+    norm = d.flatten(1).norm(dim=1)
+    return d / torch.clamp(norm, min=1.0)[:, None, None]
+
+
+class UnfoldedL1L1(nn.Module):
+    """ADMM の深層展開ネットワーク
+
+    filters   : (M, h, w) 辞書フィルタの初期値(例: G_12x12x36_proj.npy)。学習される
+    T         : 層の数
+    lam, mu, rho: λ・μ・ρ の初期値(全層同じ値から始める)
+    per_layer : True なら λ・μ・ρ を層ごとに持つ(T 個)。False なら全層で 1 個を共有
+    pad       : forward で入力に付ける反射パディングの幅。None ならフィルタの大きさ max(h, w)
+    """
+
+    def __init__(self, filters, T=10, lam=2.5, mu=10.0, rho=10.0, per_layer=True, pad=None):
+        super().__init__()
+        M, h, w = filters.shape
+        dt = filters.dtype
+        self.T = T
+        self.pad = max(h, w) if pad is None else pad
+
+        self.filters = nn.Parameter(filters.clone())                  # 学習する辞書 (M, h, w)
+        delta = torch.zeros(1, h, w, dtype=dt)
+        delta[0, h // 2, w // 2] = 1.0                                 # 中心だけ 1 → D x0 = x0
+        self.register_buffer("delta", delta)                           # 固定(学習しない)
+        self.register_buffer("wl1", torch.tensor([0.0] + [1.0] * M, dtype=dt))   # x0 には L1 なし
+        self.register_buffer("wgr", torch.tensor([1.0] + [0.0] * M, dtype=dt))   # x0 にだけ勾配ペナルティ
+
+        # Softplus を通す前の値(学習する変数)。Softplus(raw) が初期値になるように逆関数で決める
+        n = T if per_layer else 1
+        self.raw_lam = nn.Parameter(torch.full((n,), inv_softplus(lam), dtype=dt))
+        self.raw_mu = nn.Parameter(torch.full((n,), inv_softplus(mu), dtype=dt))
+        self.raw_rho = nn.Parameter(torch.full((n,), inv_softplus(rho), dtype=dt))
+
+    def params_of_layer(self, k):
+        """k 層目の (λ, μ, ρ)。全層共有なら k によらず同じ値"""
+        i = k if self.raw_lam.numel() > 1 else 0
+        return F.softplus(self.raw_lam[i]), F.softplus(self.raw_mu[i]), F.softplus(self.raw_rho[i])
+
+    def all_filters(self):
+        """インパルスフィルタ + 学習する辞書 = (M + 1, h, w)"""
+        return torch.cat([self.delta, self.filters])
+
+    def unrolled(self, s):
+        """パディング済みの s (B, 1, H, W) に T 層の ADMM をかける。返り値: x (B, K, H, W)、Dx (B, 1, H, W)"""
+        B, _, H, W = s.shape
+        Dhat = filters_to_fft(self.all_filters(), H, W)               # フィルタは全層共有なので 1 回だけ
+        K = Dhat.shape[0]
+        g2 = grad_fft_sq(H, W, device=s.device).to(s.dtype)
+        wl1 = self.wl1[None, :, None, None]
+
+        z0 = s.new_zeros(B, 1, H, W)
+        u0 = s.new_zeros(B, 1, H, W)
+        z1 = s.new_zeros(B, K, H, W)
+        u1 = s.new_zeros(B, K, H, W)
+
+        for k in range(self.T):
+            lam, mu, rho = self.params_of_layer(k)
+            diag = 1 + (mu / rho) * self.wgr[:, None, None] * g2[None]
+
+            # --- x の更新 ---
+            b = apply_Dt(z0 + s - u0, Dhat) + (z1 - u1)
+            x = solve_x(b, Dhat, diag)
+            # --- z の更新 ---
+            Dx = apply_D(x, Dhat)
+            z0 = soft_threshold(Dx - s + u0, 1 / rho)
+            z1 = soft_threshold(x + u1, (lam / rho) * wl1)
+            # --- u の更新 ---
+            u0 = u0 + Dx - s - z0
+            u1 = u1 + x - z1
+
+            # --- 次の層で ρ が変わるなら、スケール付きの u を直す(u = 乗数/ρ なので) ---
+            if k < self.T - 1:
+                rho_next = self.params_of_layer(k + 1)[2]
+                u0 = u0 * (rho / rho_next)
+                u1 = u1 * (rho / rho_next)
+
+        return x, Dx
+
+    def forward(self, s):
+        """ノイズ画像 s (B, 1, H, W) → 復元画像 (B, 1, H, W)(反射パディング → T 層 → 切り取り)"""
+        P = self.pad
+        s_pad = F.pad(s, (P, P, P, P), mode="reflect")
+        _, Dx = self.unrolled(s_pad)
+        return Dx[..., P:-P, P:-P]
+
+    @torch.no_grad()
+    def project_(self):
+        """辞書フィルタを制約(平均 0、‖d_m‖ ≤ 1)へ射影する。学習の各ステップ(optimizer.step())の後に呼ぶ"""
+        self.filters.copy_(project_filters(self.filters))
