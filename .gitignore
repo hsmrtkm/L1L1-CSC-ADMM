@@ -6,9 +6,7 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
-# 実験結果・学習済みモデル
-results/
-*.pt
+# 実験結果・学習済みモデル(results/ と *.pt は Colab から push するので管理する)
 *.npz
 
 # データ(画像は容量があるので管理外にする)

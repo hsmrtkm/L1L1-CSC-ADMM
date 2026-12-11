@@ -1,0 +1,36 @@
+{
+  "args": {
+    "image": "data/camera.png",
+    "dict": "dictionaries/G_12x12x36_proj.npy",
+    "rate": 0.3,
+    "lam": 2.5,
+    "mu": 10.0,
+    "rho": 10.0,
+    "n_iter": 200,
+    "eps_abs": null,
+    "eps_rel": null,
+    "seed": 0,
+    "out": "results/baseline_proj_rate0.3"
+  },
+  "time_sec": 26.93108296394348,
+  "n_iter_run": 200,
+  "converged": null,
+  "results": {
+    "noisy": [
+      10.035163354878119,
+      0.09043158317867588
+    ],
+    "median3": [
+      21.47806681878262,
+      0.6571291560922039
+    ],
+    "median5": [
+      23.25115030281317,
+      0.7075375264407354
+    ],
+    "csc_admm": [
+      26.180525778390088,
+      0.7668865010186284
+    ]
+  }
+}

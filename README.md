@@ -109,8 +109,30 @@ GPU があれば自動で CUDA を使い、なければ CPU で動く。
 
 - `data/` の画像は git で管理していない(`.gitignore`)ので、クローンしただけでは `data/camera.png` がない。左の「ファイル」から `data/` にアップロードするか、Google Drive に置いて `--image` でそのパスを指定する。
 - Colab には PyTorch・numpy・scipy・scikit-image・matplotlib が最初から入っているので、`pip install -r requirements.txt` はしない(研究室 PC の版に固定されていて、Colab の環境を壊すことがある)。
-- Colab のファイルはランタイムが切れると消える。結果は Google Drive をマウントして(`from google.colab import drive; drive.mount('/content/drive')`)、`--out /content/drive/MyDrive/...` のように Drive に保存する。
+- Colab のファイルはランタイムが切れると消える。結果は `results/` に保存し、**Colab から GitHub の main に push する**(下の手順)。
 - GPU と CPU では計算の順序が少し違うので、結果は完全には一致しない(倍精度で 1e-8 程度、単精度ではもっと大きい差)。ノイズは CPU の乱数で作ってから GPU に移すので、同じ seed なら GPU でも同じノイズになる。
+
+#### 結果を Colab から GitHub に push する
+
+1. GitHub で **Personal Access Token**(パスワードの代わりに使う鍵)を作る。Settings → Developer settings → Fine-grained tokens で、このリポジトリだけに Contents の Read and write 権限を付ける。
+2. Colab の左の鍵のアイコン(シークレット)に、名前 `GH_TOKEN` でトークンを登録し、ノートブックからのアクセスを許可する。**トークンをセルに直接書かない**(ノートブックを共有すると漏れる)。
+3. 実験が終わったら、次のセルを実行する。
+
+```python
+from google.colab import userdata
+token = userdata.get("GH_TOKEN")
+url = "<このリポジトリの URL>".replace("https://", f"https://x-access-token:{token}@")
+!git config user.name "<名前>"
+!git config user.email "<GitHub のメールアドレス>"
+!git add results
+!git commit -m "Colab での実験結果を追加"
+!git pull --rebase {url} main       # 研究室 PC 側で push した変更を先に取り込む
+!git push {url} HEAD:main
+```
+
+- 先に `git pull --rebase` するのは、研究室 PC 側から push した変更と競合しないようにするため。結果ファイルしか足さないので、ふつうは競合しない。
+- GitHub は 1 ファイル 100 MB までしか受け付けない。学習済みモデル(`.pt`)は数十 KB なので問題ないが、大きなファイルを `results/` に置かない。
+- 研究室 PC で結果を見るときは `git pull` する。
 
 ## 使い方
 
