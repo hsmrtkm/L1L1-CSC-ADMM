@@ -62,3 +62,19 @@ def test_unfolded_same_on_gpu():
 
     net_g.project_()                                  # 射影も GPU 上でそのまま動く
     assert net_g.filters.is_cuda
+
+
+@pytest.mark.parametrize("first, second", [("cuda", "cpu"), ("cpu", "cuda")])
+def test_resume_across_devices(tmp_path, first, second):
+    """GPU で保存した学習を CPU で再開できる(逆も)。再開後の結果はデバイスを変えない場合とほぼ同じ"""
+    import json
+    from experiments.train_unfolded import main
+    from test_train import _setup
+    args = _setup(tmp_path)
+    main(args + ["--epochs", "2", "--device", second, "--out", str(tmp_path / "ref")])
+    main(args + ["--epochs", "1", "--device", first, "--out", str(tmp_path / "b")])
+    main(args + ["--epochs", "2", "--device", second, "--out", str(tmp_path / "b"), "--resume"])
+    ha = json.loads((tmp_path / "ref" / "history.json").read_text())
+    hb = json.loads((tmp_path / "b" / "history.json").read_text())
+    assert [v["epoch"] for v in hb["val"]] == [0, 1, 2]
+    assert abs(ha["val"][-1]["psnr"]["0.3"] - hb["val"][-1]["psnr"]["0.3"]) < 1e-2

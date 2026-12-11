@@ -13,10 +13,11 @@
 保存するもの(--out):
     last.pt / best.pt  最後のモデル / 検証 PSNR が一番よかったモデル
                        (last.pt には再開用に Adam と乱数の状態も入れる)
-再開(Colab の接続が切れたとき):同じ引数に --resume を付けて実行すると、last.pt のエポックの次から続ける。
-    途中まで進んでいたエポックはやり直しになる。--epochs だけは増やしてよい。
     history.json       損失・検証 PSNR・層ごとの λ, μ, ρ の推移
     curves.png         損失と検証 PSNR のグラフ
+再開(Colab の接続が切れたとき):同じ引数に --resume を付けて実行すると、last.pt のエポックの次から続ける。
+    GPU で保存したものを CPU で再開してもよい(逆も)。
+    途中まで進んでいたエポックはやり直しになる。変えてよいのは --epochs・--device・--out など(check_same_args)。
 """
 
 import argparse
@@ -119,7 +120,8 @@ def main(argv=None):
 
     if args.resume:
         # 3'. 再開:モデル・Adam・乱数・記録を last.pt から戻す
-        ckpt = torch.load(f"{args.out}/last.pt", weights_only=False)
+        # GPU で保存したものを CPU でも読めるよう、いったん CPU に読み込む(モデルと Adam は後で net のデバイスへ移る)
+        ckpt = torch.load(f"{args.out}/last.pt", weights_only=False, map_location="cpu")
         check_same_args(ckpt["args"], vars(args))
         net.load_state_dict(ckpt["model"])
         opt.load_state_dict(ckpt["opt"])
@@ -192,7 +194,7 @@ def main(argv=None):
 
 def check_same_args(old, new):
     """再開するときに、学習の条件が保存したときと同じか確かめる(変えてよいのは下の引数だけ)"""
-    free = {"epochs", "resume", "device", "max_steps", "log_every"}
+    free = {"epochs", "resume", "device", "max_steps", "log_every", "out"}
     diff = [k for k in old if k not in free and old[k] != new.get(k)]
     if diff:
         raise ValueError("保存したときと引数が違う: " + ", ".join(f"{k}={old[k]}→{new.get(k)}" for k in diff))
