@@ -12,6 +12,9 @@
     4. 学習前と各エポックの終わりに、検証用画像の全体で PSNR を計算(ノイズの seed は固定)
 保存するもの(--out):
     last.pt / best.pt  最後のモデル / 検証 PSNR が一番よかったモデル
+                       (last.pt には再開用に Adam と乱数の状態も入れる)
+再開(Colab の接続が切れたとき):同じ引数に --resume を付けて実行すると、last.pt のエポックの次から続ける。
+    途中まで進んでいたエポックはやり直しになる。--epochs だけは増やしてよい。
     history.json       損失・検証 PSNR・層ごとの λ, μ, ρ の推移
     curves.png         損失と検証 PSNR のグラフ
 """
@@ -58,7 +61,8 @@ def parse_args(argv=None):
     p.add_argument("--rho", type=float, default=10.0, help="ρ の初期値")
     p.add_argument("--pad", type=int, default=None, help="反射パディングの幅(省略時はフィルタの大きさ = 12)")
     # 学習
-    p.add_argument("--epochs", type=int, default=1, help="エポック数(仮の既定値。1 ステップの時間を測ってから決める)")
+    p.add_argument("--epochs", type=int, default=5, help="エポック数(まず 5 で検証 PSNR の伸びを見る。2026-12-11 決定)")
+    p.add_argument("--resume", action="store_true", help="--out の last.pt から再開する")
     p.add_argument("--max_steps", type=int, default=None, help="この回数で打ち切る(動作確認用)")
     p.add_argument("--batch", type=int, default=8, help="バッチの大きさ")
     p.add_argument("--lr_scalar", type=float, default=1e-2, help="λ・μ・ρ の学習率")
@@ -113,19 +117,30 @@ def main(argv=None):
     ])
     g = torch.Generator().manual_seed(args.seed)                          # 学習の乱数(CPU)
 
-    # 3. 学習前(= T 回で止めた従来 ADMM)の検証
-    hist = {"args": vars(args), "val_paths": [os.path.basename(p) for p in val_paths],
-            "train": [], "val": []}
-    val = validate(net, val_images, val_rates, args.val_seed, device)
-    hist["val"].append({"epoch": 0, "step": 0, "psnr": val, **layer_params(net)})
-    print(f"epoch 0  検証 PSNR {val}")
-    best = sum(val.values()) / len(val)
-    torch.save({"model": net.state_dict(), "args": vars(args), "epoch": 0, "val": val}, f"{args.out}/best.pt")
+    if args.resume:
+        # 3'. 再開:モデル・Adam・乱数・記録を last.pt から戻す
+        ckpt = torch.load(f"{args.out}/last.pt", weights_only=False)
+        check_same_args(ckpt["args"], vars(args))
+        net.load_state_dict(ckpt["model"])
+        opt.load_state_dict(ckpt["opt"])
+        g.set_state(ckpt["rng"])
+        hist, best, step = ckpt["hist"], ckpt["best"], ckpt["step"]
+        start = ckpt["epoch"] + 1
+        print(f"epoch {ckpt['epoch']} の終わりから再開")
+    else:
+        # 3. 学習前(= T 回で止めた従来 ADMM)の検証
+        hist = {"args": vars(args), "val_paths": [os.path.basename(p) for p in val_paths],
+                "train": [], "val": [], "time_sec": 0.0}
+        val = validate(net, val_images, val_rates, args.val_seed, device)
+        hist["val"].append({"epoch": 0, "step": 0, "psnr": val, **layer_params(net)})
+        print(f"epoch 0  検証 PSNR {val}")
+        best, step, start = sum(val.values()) / len(val), 0, 1
+        torch.save({"model": net.state_dict(), "args": vars(args), "epoch": 0, "val": val}, f"{args.out}/best.pt")
 
     # 4. 学習
-    step, t0, run_loss = 0, time.time(), 0.0
+    t0, step0, run_loss, time0 = time.time(), step, 0.0, hist["time_sec"]
     done = False
-    for epoch in range(1, args.epochs + 1):
+    for epoch in range(start, args.epochs + 1):
         perm = torch.randperm(patches.shape[0], generator=g)
         for b in range(n_batches):
             clean = patches[perm[b * args.batch:(b + 1) * args.batch]]
@@ -148,7 +163,7 @@ def main(argv=None):
             step += 1
             run_loss += loss.item()
             if step % args.log_every == 0:
-                sec = (time.time() - t0) / step
+                sec = (time.time() - t0) / (step - step0)
                 hist["train"].append({"epoch": epoch, "step": step, "loss": run_loss / args.log_every})
                 print(f"epoch {epoch}  step {step}  loss {run_loss / args.log_every:.3e}  ({sec:.3f} 秒/ステップ)")
                 run_loss = 0.0
@@ -159,18 +174,28 @@ def main(argv=None):
         # 5. エポックの終わり(または打ち切り)に検証して保存
         val = validate(net, val_images, val_rates, args.val_seed, device)
         hist["val"].append({"epoch": epoch, "step": step, "psnr": val, **layer_params(net)})
-        hist["time_sec"] = time.time() - t0
+        hist["time_sec"] = time0 + time.time() - t0
         print(f"epoch {epoch}  検証 PSNR {val}")
         ckpt = {"model": net.state_dict(), "args": vars(args), "epoch": epoch, "val": val}
-        torch.save(ckpt, f"{args.out}/last.pt")
         if sum(val.values()) / len(val) > best:
             best = sum(val.values()) / len(val)
             torch.save(ckpt, f"{args.out}/best.pt")
+        # last.pt には再開用の状態も入れる
+        torch.save({**ckpt, "opt": opt.state_dict(), "rng": g.get_state(), "hist": hist,
+                    "best": best, "step": step}, f"{args.out}/last.pt")
         with open(f"{args.out}/history.json", "w") as f:
             json.dump(hist, f, indent=2, ensure_ascii=False)
         save_curves(hist, f"{args.out}/curves.png")
         if done:
             break
+
+
+def check_same_args(old, new):
+    """再開するときに、学習の条件が保存したときと同じか確かめる(変えてよいのは下の引数だけ)"""
+    free = {"epochs", "resume", "device", "max_steps", "log_every"}
+    diff = [k for k in old if k not in free and old[k] != new.get(k)]
+    if diff:
+        raise ValueError("保存したときと引数が違う: " + ", ".join(f"{k}={old[k]}→{new.get(k)}" for k in diff))
 
 
 def save_curves(hist, path):

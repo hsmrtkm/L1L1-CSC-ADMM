@@ -36,7 +36,7 @@ def test_train_runs_and_saves(tmp_path):
     assert len(hist["train"]) == 2 and len(hist["val_paths"]) == 2
     assert len(hist["val"][1]["lam"]) == 3                              # 層ごとの λ
 
-    ckpt = torch.load(out / "last.pt")
+    ckpt = torch.load(out / "last.pt", weights_only=False)
     f = ckpt["model"]["filters"]
     assert f.mean(dim=(1, 2)).abs().max() < 1e-6
     assert f.flatten(1).norm(dim=1).max() < 1 + 1e-6
@@ -71,3 +71,29 @@ def test_untrained_equals_admm_val(tmp_path):
                              wl1=[0.0] + [1.0] * 4, wgr=[1.0] + [0.0] * 4)
         vals.append(psnr(Dx[..., 5:-5, 5:-5], clean))
     assert abs(hist["val"][0]["psnr"]["0.3"] - sum(vals) / len(vals)) < 1e-3
+
+
+def test_resume_gives_same_result(tmp_path):
+    """2 エポック続けて学習 = 1 エポックで止めて --resume で 2 エポック目を学習(モデル・記録とも一致)"""
+    args = _setup(tmp_path) + ["--rate_range", "0.1", "0.5"]
+    main(args + ["--epochs", "2", "--out", str(tmp_path / "a")])
+    main(args + ["--epochs", "1", "--out", str(tmp_path / "b")])
+    main(args + ["--epochs", "2", "--out", str(tmp_path / "b"), "--resume"])
+
+    a = torch.load(tmp_path / "a" / "last.pt", weights_only=False)
+    b = torch.load(tmp_path / "b" / "last.pt", weights_only=False)
+    assert a["epoch"] == b["epoch"] == 2 and a["step"] == b["step"]
+    for k in a["model"]:
+        assert torch.equal(a["model"][k], b["model"][k]), k
+    ha = json.loads((tmp_path / "a" / "history.json").read_text())
+    hb = json.loads((tmp_path / "b" / "history.json").read_text())
+    assert ha["val"] == hb["val"] and ha["train"] == hb["train"]
+
+
+def test_resume_rejects_changed_args(tmp_path):
+    """再開時に学習の条件(例:ノイズ率)を変えるとエラーにする"""
+    import pytest
+    args = _setup(tmp_path)
+    main(args + ["--epochs", "1", "--out", str(tmp_path / "a")])
+    with pytest.raises(ValueError, match="rate"):
+        main(args + ["--epochs", "2", "--rate", "0.5", "--out", str(tmp_path / "a"), "--resume"])

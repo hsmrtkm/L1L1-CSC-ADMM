@@ -156,10 +156,10 @@ python -m pytest -q
 - `tests/test_noise.py` : ノイズ率と値、同じ seed で同じノイズ、入力を書き換えない
 - `tests/test_unfolded.py` : 深層展開ネットワーク。学習前は T 回で止めた `admm_l1l1` と一致、層ごとの ρ、勾配、パディング、フィルタの射影
 - `tests/test_data.py` : パッチの切り出し(枚数と中身)、データ拡張の 8 通り、学習用・検証用の分割、`psnr_mean`
-- `tests/test_train.py` : 学習スクリプトが小さな人工データで数ステップ回って保存できる、学習前の検証 PSNR が従来 ADMM(T 回)と同じ
+- `tests/test_train.py` : 学習スクリプトが小さな人工データで数ステップ回って保存できる、学習前の検証 PSNR が従来 ADMM(T 回)と同じ、再開しても続けて学習したのと同じ結果になる、再開時に条件を変えるとエラー
 - `tests/test_gpu.py` : GPU で CPU と同じ結果になるか(ノイズ、`admm_l1l1`、深層展開の出力と勾配)。GPU がないとスキップ
 
-現在 46 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 6、test_unfolded 8、test_data 6、test_train 2、test_gpu 3)。全部で 20 秒ほどかかる。GPU がない PC では `43 passed, 3 skipped` が正常。
+現在 48 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 6、test_unfolded 8、test_data 6、test_train 4、test_gpu 3)。全部で 25 秒ほどかかる。GPU がない PC では `45 passed, 3 skipped` が正常。
 
 ### 動作確認(ランダムな問題で ADMM を回す)
 
@@ -242,7 +242,8 @@ Train400 から `--n_val` 枚(既定 10 枚)を検証用に分け、残り 390 �
 | `--shared` | なし | λ・μ・ρ を全層で共有(省略時は層ごと) |
 | `--lam`, `--mu`, `--rho` | 2.5, 10, 10 | 初期値 |
 | `--dict` | `dictionaries/G_12x12x36_proj.npy` | 辞書の初期値 |
-| `--epochs` | 1 | エポック数(仮) |
+| `--epochs` | 5 | エポック数(GPU で T=10 なら 1 エポック約 17 分) |
+| `--resume` | なし | `--out` の `last.pt` から再開する(同じ引数で実行。`--epochs` は増やしてよい) |
 | `--max_steps` | なし | この回数で打ち切る(動作確認用) |
 | `--batch`, `--patch`, `--stride` | 8, 64, 10 | バッチ、パッチの大きさ、切り出しの間隔 |
 | `--lr_scalar`, `--lr_filter` | 1e-2, 1e-4 | λ・μ・ρ とフィルタの学習率 |
@@ -250,7 +251,7 @@ Train400 から `--n_val` 枚(既定 10 枚)を検証用に分け、残り 390 �
 | `--n_val`, `--val_rates`, `--val_seed` | 10, 自動, 0 | 検証の枚数・ノイズ率・ノイズの種 |
 | `--device` | 自動 | `cuda` / `cpu` |
 
-保存されるもの:`last.pt`・`best.pt`(最後 / 検証 PSNR が最良のモデル)、`history.json`(損失、検証 PSNR、層ごとの λ・μ・ρ)、`curves.png`。
+保存されるもの(エポックごと):`last.pt`・`best.pt`(最後 / 検証 PSNR が最良のモデル。`last.pt` には再開用に Adam と乱数の状態も入る)、`history.json`(損失、検証 PSNR、層ごとの λ・μ・ρ)、`curves.png`。
 
 ## ディレクトリ構成
 
