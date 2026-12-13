@@ -158,9 +158,10 @@ python -m pytest -q
 - `tests/test_data.py` : パッチの切り出し(枚数と中身)、データ拡張の 8 通り、学習用・検証用の分割、`psnr_mean`
 - `tests/test_train.py` : 学習スクリプトが小さな人工データで数ステップ回って保存できる、学習前の検証 PSNR が従来 ADMM(T 回)と同じ、再開しても続けて学習したのと同じ結果になる、再開時に条件を変えるとエラー
 - `tests/test_tune.py` : λ・μ の探索が学習スクリプトと同じ検証画像・同じノイズを使っている(反復回数 = T で学習前の検証 PSNR と一致)
+- `tests/test_evaluate.py` : 最終評価で、学習前のモデル(T 層)と T 回で止めた従来 ADMM が同じ値になる(同じノイズ・同じ前処理)。保存する代表画像
 - `tests/test_gpu.py` : GPU で CPU と同じ結果になるか(ノイズ、`admm_l1l1`、深層展開の出力と勾配)、GPU と CPU をまたいだ学習の再開。GPU がないとスキップ
 
-現在 51 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 6、test_unfolded 8、test_data 6、test_train 4、test_tune 1、test_gpu 5)。全部で 30 秒ほどかかる。GPU がない PC では `46 passed, 5 skipped` が正常。
+現在 52 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 6、test_unfolded 8、test_data 6、test_train 4、test_tune 1、test_evaluate 1、test_gpu 5)。全部で 30 秒ほどかかる。GPU がない PC では `47 passed, 5 skipped` が正常。
 
 ### 動作確認(ランダムな問題で ADMM を回す)
 
@@ -262,6 +263,14 @@ python -m experiments.tune_admm --rate 0.3 --lam 2.0 2.25 2.5 --mu 10 15 20 --ou
 
 深層展開の検証と同じ画像・同じノイズで、λ と μ の全組み合わせの PSNR(200 反復、1 枚ずつの平均)を計算し、`results.json` に保存する。1 組み合わせ CPU で約 2 分。
 
+### 最終評価(テスト画像)
+
+```bash
+python -m experiments.evaluate --models results/unfolded_T10_r30/best.pt --out results/eval
+```
+
+Set12・BSD68 で、ノイズ率 10・30・50・70% のノイズ画像(画像 i に seed = i で固定)を、従来 ADMM(λ=2.5、μ=10、ρ=10、収束まで)と `--models` の学習済みモデル(複数可。名前はフォルダ名)で復元し、PSNR・SSIM・1 枚あたりの時間を計算する。保存するもの:`results.json`(1 枚ずつの値と平均)、`summary.md`(平均の表)、`images/`(代表画像 cameraman の全手法・全ノイズ率の復元画像)。収束までの従来 ADMM が重いので、Colab の GPU で回す。
+
 ## ディレクトリ構成
 
 ```
@@ -278,7 +287,8 @@ L1L1-CSC-ADMM/
 │   ├── run_baseline.py  # 1 枚の画像でのノイズ除去実験
 │   ├── download_data.py # Train400・Set12・BSD68 を DnCNN の GitHub から取得
 │   ├── train_unfolded.py # 深層展開ネットワークの学習
-│   └── tune_admm.py     # 従来 ADMM の λ・μ を検証用画像で探索
+│   ├── tune_admm.py     # 従来 ADMM の λ・μ を検証用画像で探索
+│   └── evaluate.py      # テスト画像(Set12・BSD68)での最終評価
 ├── tests/          # pytest のテスト
 ├── dictionaries/   # 学習済み辞書(G_12x12x36.npy: 12×12 のフィルタ 36 枚)
 ├── data/           # 入力画像(git 管理外。各自で置く)
