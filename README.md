@@ -161,7 +161,7 @@ python -m pytest -q
 - `tests/test_evaluate.py` : 最終評価で、学習前のモデル(T 層)と T 回で止めた従来 ADMM が同じ値になる(同じノイズ・同じ前処理)。保存する代表画像
 - `tests/test_gpu.py` : GPU で CPU と同じ結果になるか(ノイズ、`admm_l1l1`、深層展開の出力と勾配)、GPU と CPU をまたいだ学習の再開。GPU がないとスキップ
 
-現在 52 個(test_ops 5、test_admm 6、test_admm_l1l1 5、test_convergence 5、test_noise 6、test_unfolded 8、test_data 6、test_train 4、test_tune 1、test_evaluate 1、test_gpu 5)。全部で 30 秒ほどかかる。GPU がない PC では `47 passed, 5 skipped` が正常。
+現在 60 個(test_ops 7、test_admm 6、test_admm_l1l1 6、test_convergence 5、test_noise 6、test_unfolded 9、test_data 8、test_train 5、test_tune 1、test_evaluate 2、test_gpu 5)。全部で 30 秒ほどかかる。GPU がない PC では `55 passed, 5 skipped` が正常。
 
 ### 動作確認(ランダムな問題で ADMM を回す)
 
@@ -181,7 +181,7 @@ python -m experiments.run_baseline --image data/camera.png --n_iter 2000 --eps_a
 | 引数 | 既定値 | 意味 |
 |---|---|---|
 | `--image` | (必須) | 入力画像(カラーならグレースケールに変換) |
-| `--dict` | `dictionaries/G_12x12x36.npy` | 辞書 `(K, h, w)` の `.npy` |
+| `--dict` | `dictionaries/G_12x12x36_proj.npy` | 辞書 `(K, h, w)` の `.npy`(射影済み。学習・評価と同じ) |
 | `--rate` | 0.3 | ノイズを入れる画素の割合 |
 | `--lam` | 2.5 | L1 正則化パラメータ $\lambda$ |
 | `--mu` | 10.0 | 低周波マップの勾配ペナルティ $\mu$ |

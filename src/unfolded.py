@@ -79,7 +79,7 @@ class UnfoldedL1L1(nn.Module):
         B, _, H, W = s.shape
         Dhat = filters_to_fft(self.all_filters(), H, W)               # フィルタは全層共有なので 1 回だけ
         K = Dhat.shape[0]
-        g2 = grad_fft_sq(H, W, device=s.device).to(s.dtype)
+        g2 = grad_fft_sq(H, W, device=s.device, dtype=s.dtype)
         wl1 = self.wl1[None, :, None, None]
 
         z0 = s.new_zeros(B, 1, H, W)
@@ -113,6 +113,8 @@ class UnfoldedL1L1(nn.Module):
     def forward(self, s):
         """ノイズ画像 s (B, 1, H, W) → 復元画像 (B, 1, H, W)(反射パディング → T 層 → 切り取り)"""
         P = self.pad
+        if P == 0:                                  # Dx[..., 0:-0] は空になるので切り取らない
+            return self.unrolled(s)[1]
         s_pad = F.pad(s, (P, P, P, P), mode="reflect")
         _, Dx = self.unrolled(s_pad)
         return Dx[..., P:-P, P:-P]

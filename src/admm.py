@@ -50,6 +50,8 @@ def admm_l1l1(s, Dhat, lam, rho, n_iter, log_every=10, mu=0.0, wl1=None, wgr=Non
              "eps_pri", "eps_dual": 許容誤差(収束判定を使うときだけ)
     """
     from src.ops import apply_D, apply_Dt, soft_threshold, grad_fft_sq
+    if n_iter < 1:
+        raise ValueError("n_iter は 1 以上にする")
     B, _, H, W = s.shape
     K = Dhat.shape[0]
     rdt = Dhat.real.dtype
@@ -57,7 +59,7 @@ def admm_l1l1(s, Dhat, lam, rho, n_iter, log_every=10, mu=0.0, wl1=None, wgr=Non
     wgr = torch.zeros(K, dtype=rdt, device=s.device) if wgr is None else torch.as_tensor(wgr, dtype=rdt, device=s.device)
 
     # x の更新で使う対角成分 Λ = I + (μ/ρ) w_gr GᵀG(周波数ごと)
-    g2 = grad_fft_sq(H, W, device=s.device).to(rdt)                   # (H, W)
+    g2 = grad_fft_sq(H, W, device=s.device, dtype=rdt)                   # (H, W)
     diag = 1 + (mu / rho) * wgr[:, None, None] * g2[None]             # (K, H, W)
     thr1 = (lam / rho) * wl1[None, :, None, None]                     # (1, K, 1, 1)
 

@@ -30,7 +30,7 @@ from src.utils import load_dictionary, load_gray_image, psnr, save_image, ssim
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--image", required=True, help="入力画像のパス")
-    p.add_argument("--dict", default="dictionaries/G_12x12x36.npy", help="辞書 (K, h, w) の .npy")
+    p.add_argument("--dict", default="dictionaries/G_12x12x36_proj.npy", help="辞書 (K, h, w) の .npy(射影済み。学習・評価と同じ)")
     p.add_argument("--rate", type=float, default=0.3, help="インパルスノイズの割合")
     p.add_argument("--lam", type=float, default=2.5, help="L1 正則化パラメータ λ")
     p.add_argument("--mu", type=float, default=10.0, help="低周波マップの勾配ペナルティ μ")

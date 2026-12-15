@@ -56,3 +56,29 @@ def test_soft_threshold():
     v = torch.tensor([-2.0, -0.5 , 0.0, 0.5, 2.0])
     expected = torch.tensor([-1.0, 0.0, 0.0, 0.0, 1.0])
     assert torch.equal(soft_threshold(v,1.0),expected)
+
+def test_matches_definition_even_and_odd_filters():
+    """偶数(12×12、本番の辞書と同じ)・奇数の大きさのフィルタで、FFT 版の D が定義どおりの巡回畳み込み
+    (Dx)[n] = Σ_a d[a] x[n − a + c](c = h//2, w//2 が中心)と一致する(コードレビュー 2026-12-15 の指摘)"""
+    for h, w in [(12, 12), (7, 5), (4, 6)]:
+        filters, x, _ = _random_problem(B=1, K=2, H=20, W=18, h=h, w=w)
+        out_fft = apply_D(x, filters_to_fft(filters, 20, 18))
+        out_def = torch.zeros(1, 1, 20, 18)
+        for k in range(2):
+            for a in range(h):
+                for b in range(w):
+                    out_def += filters[k, a, b] * torch.roll(x[:, k:k + 1], shifts=(a - h // 2, b - w // 2), dims=(2, 3))
+        assert torch.allclose(out_fft, out_def, atol=1e-10), (h, w)
+
+
+def test_grad_fft_sq_dtype():
+    """dtype を指定すると、既定の dtype が float32 でもその精度で計算する(コードレビューの指摘)"""
+    from src.ops import grad_fft_sq
+    old = torch.get_default_dtype()
+    torch.set_default_dtype(torch.float32)
+    try:
+        g = grad_fft_sq(8, 6, dtype=torch.float64)
+    finally:
+        torch.set_default_dtype(old)
+    assert g.dtype == torch.float64
+    assert torch.equal(g, grad_fft_sq(8, 6))                  # 倍精度で計算したものと完全に同じ

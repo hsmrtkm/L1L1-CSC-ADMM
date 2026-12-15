@@ -58,3 +58,9 @@ def test_impulse_lowpass_map():
     assert hist["r0"][-1] < 0.01 * hist["r0"][0]
     assert all(v <= 1 / rho + 1e-9 for v in hist["u0_max"])
     assert all(v <= lam / rho + 1e-9 for v in hist["u1_max"])
+
+def test_rejects_zero_iterations():
+    """n_iter < 1 はエラーにする(記録が空になり、呼び出し側で IndexError になるため。コードレビューの指摘)"""
+    import pytest
+    with pytest.raises(ValueError, match="n_iter"):
+        _run(n_iter=0)

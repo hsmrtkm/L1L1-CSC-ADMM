@@ -97,3 +97,16 @@ def test_resume_rejects_changed_args(tmp_path):
     main(args + ["--epochs", "1", "--out", str(tmp_path / "a")])
     with pytest.raises(ValueError, match="rate"):
         main(args + ["--epochs", "2", "--rate", "0.5", "--out", str(tmp_path / "a"), "--resume"])
+
+
+def test_resume_when_log_interval_does_not_divide_epoch(tmp_path):
+    """1 エポックのステップ数(8)が記録の間隔(3)で割り切れないときも、続けて学習 = 再開して学習
+    (以前は再開時に途中までの損失の合計を捨てていたので、再開後の最初の記録が小さくなった。コードレビューの指摘)"""
+    args = _setup(tmp_path) + ["--log_every", "3"]
+    main(args + ["--epochs", "2", "--out", str(tmp_path / "a")])
+    main(args + ["--epochs", "1", "--out", str(tmp_path / "b")])
+    main(args + ["--epochs", "2", "--out", str(tmp_path / "b"), "--resume"])
+    ha = json.loads((tmp_path / "a" / "history.json").read_text())
+    hb = json.loads((tmp_path / "b" / "history.json").read_text())
+    assert [h["step"] for h in ha["train"]] == [3, 6, 9, 12, 15]
+    assert ha["train"] == hb["train"]

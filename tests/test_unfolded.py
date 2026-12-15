@@ -150,3 +150,14 @@ def test_project_method_updates_parameter():
     net.project_()
     assert (net.filters.flatten(1).norm(dim=1) <= 1 + 1e-12).all()
     assert net.filters.mean(dim=(1, 2)).abs().max() < 1e-12
+
+
+def test_forward_without_padding():
+    """pad = 0 なら、パディングも切り取りもしない(以前は空のテンソルを返していた。コードレビューの指摘)"""
+    filters, s = _problem()
+    net = UnfoldedL1L1(filters, T=3, lam=0.05, mu=5.0, rho=1.0, pad=0)
+    with torch.no_grad():
+        out = net(s)
+        _, Dx = net.unrolled(s)
+    assert out.shape == s.shape
+    assert torch.equal(out, Dx)

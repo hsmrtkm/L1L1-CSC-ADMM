@@ -32,3 +32,14 @@ def test_untrained_model_equals_admm(tmp_path):
     names = sorted(p.name for p in (out / "images").iterdir())
     assert names == ["admm_conv_rate10.png", "admm_conv_rate50.png", "clean.png",
                      "noisy_rate10.png", "noisy_rate50.png", "tr_rate10.png", "tr_rate50.png"]
+
+
+def test_rejects_duplicate_model_names(tmp_path):
+    """フォルダ名が同じモデルを 2 つ渡すとエラーにする(以前は後のモデルで黙って上書きした。コードレビューの指摘)"""
+    import pytest
+    args = _setup(tmp_path)
+    train_main(args + ["--max_steps", "1", "--epochs", "0", "--out", str(tmp_path / "tr")])
+    ckpt = str(tmp_path / "tr" / "best.pt")
+    with pytest.raises(ValueError, match="tr"):
+        eval_main(["--sets", str(tmp_path / "train"), "--models", ckpt, ckpt, "--no_admm",
+                   "--device", "cpu", "--out", str(tmp_path / "ev")])

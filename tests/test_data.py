@@ -69,3 +69,20 @@ def test_psnr_mean():
     expect = sum(psnr(x[i], ref[i]) for i in range(3)) / 3
     assert abs(psnr_mean(x, ref) - expect) < 1e-9
     assert abs(psnr_mean(x, ref) - psnr(x, ref)) > 1e-3     # バッチ全体の psnr とは違う値
+
+
+def test_psnr_identical_is_inf():
+    """完全に一致すれば PSNR は無限大(以前はゼロ除算でエラー。コードレビューの指摘)"""
+    ref = torch.rand(1, 1, 8, 8)
+    assert psnr(ref, ref) == float("inf")
+
+
+def test_load_gray_with_channel_axis(tmp_path, monkeypatch):
+    """(H, W, 1) の形で読み込まれる画像も、(H, W) のグレースケールとして扱う(コードレビューの指摘)"""
+    import src.data
+    import src.utils
+    img = np.arange(30, dtype=np.uint8).reshape(5, 6)
+    monkeypatch.setattr(src.data.io, "imread", lambda path: img[..., None])
+    assert torch.equal(load_gray_uint8("dummy.png"), torch.from_numpy(img))
+    out = src.utils.load_gray_image("dummy.png")
+    assert out.shape == (1, 1, 5, 6) and torch.allclose(out[0, 0], torch.from_numpy(img).float() / 255)

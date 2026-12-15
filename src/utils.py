@@ -11,7 +11,7 @@ def load_gray_image(path: str) -> torch.Tensor:
     """画像を読み込み、グレースケール・0〜1 の (1, 1, H, W) テンソルにする"""
     img = img_as_float(io.imread(path))
     if img.ndim == 3:
-        img = rgb2gray(img[..., :3])
+        img = img[..., 0] if img.shape[2] == 1 else rgb2gray(img[..., :3])   # (H, W, 1) はそのまま
     return torch.from_numpy(img).float()[None, None]
 
 
@@ -23,6 +23,8 @@ def load_dictionary(path: str) -> torch.Tensor:
 def psnr(x: torch.Tensor, ref: torch.Tensor) -> float:
     """PSNR [dB](画素値の範囲は 0〜1 とする)"""
     mse = torch.mean((x.clamp(0, 1) - ref) ** 2).item()
+    if mse == 0.0:                         # 完全に一致(ゼロ除算を避ける)
+        return float("inf")
     return float(10 * np.log10(1.0 / mse))
 
 

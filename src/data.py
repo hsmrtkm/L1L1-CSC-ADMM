@@ -26,7 +26,7 @@ def load_gray_uint8(path: str) -> torch.Tensor:
     """画像をグレースケールの uint8 (H, W) で読み込む"""
     img = io.imread(path)
     if img.ndim == 3:
-        img = img_as_ubyte(rgb2gray(img[..., :3]))
+        img = img[..., 0] if img.shape[2] == 1 else img_as_ubyte(rgb2gray(img[..., :3]))   # (H, W, 1) はそのまま
     return torch.from_numpy(img_as_ubyte(img))
 
 

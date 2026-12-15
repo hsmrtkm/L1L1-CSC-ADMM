@@ -46,14 +46,16 @@ def soft_threshold(v: torch.Tensor, tau) -> torch.Tensor:
     return torch.sign(v) * torch.clamp(v.abs() - tau, min=0.0)
 
 
-def grad_fft_sq(H: int, W: int, device=None) -> torch.Tensor:
+def grad_fft_sq(H: int, W: int, device=None, dtype=None) -> torch.Tensor:
     """勾配演算子 G0(縦の差分)・G1(横の差分)の GᵀG の周波数応答 Σ_i |Ĝ_i|²。
 
     巡回境界の前進差分 (G_i x)[n] = x[n+1] - x[n] を使う。
+    dtype: 計算する精度(省略時は既定の dtype)
     返り値: (H, W) 実数。周波数 0(直流)では 0、高周波ほど大きい。
     """
-    ky = torch.arange(H, device=device, dtype=torch.get_default_dtype())
-    kx = torch.arange(W, device=device, dtype=torch.get_default_dtype())
+    dtype = torch.get_default_dtype() if dtype is None else dtype
+    ky = torch.arange(H, device=device, dtype=dtype)
+    kx = torch.arange(W, device=device, dtype=dtype)
     gy = 2 - 2 * torch.cos(2 * torch.pi * ky / H)          # |1 − e^{−j2πk/H}|²
     gx = 2 - 2 * torch.cos(2 * torch.pi * kx / W)
     return gy[:, None] + gx[None, :]

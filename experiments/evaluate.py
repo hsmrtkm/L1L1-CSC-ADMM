@@ -84,12 +84,12 @@ class ADMM:
 
 def timed(f, x, device):
     """f(x) とその処理時間 [秒](GPU は非同期なので、前後で同期してから測る)"""
-    if device == "cuda":
+    if str(device).startswith("cuda"):                 # cuda:0 なども
         torch.cuda.synchronize()
     t0 = time.time()
     with torch.no_grad():
         y = f(x)
-    if device == "cuda":
+    if str(device).startswith("cuda"):                 # cuda:0 なども
         torch.cuda.synchronize()
     return y, time.time() - t0
 
@@ -136,7 +136,10 @@ def main(argv=None):
         admm = ADMM(args, device)
         methods["admm_conv"] = admm
     for path in args.models:
-        methods[os.path.basename(os.path.dirname(os.path.abspath(path)))] = load_model(path, device)
+        name = os.path.basename(os.path.dirname(os.path.abspath(path)))
+        if name in methods:                                # 同じ名前だと黙って上書きされるので止める
+            raise ValueError(f"モデル名が重複している: {name} ({path})")
+        methods[name] = load_model(path, device)
 
     rep = os.path.abspath(args.rep)
     per_image = {}

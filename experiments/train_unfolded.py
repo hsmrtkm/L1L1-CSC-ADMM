@@ -127,6 +127,7 @@ def main(argv=None):
         opt.load_state_dict(ckpt["opt"])
         g.set_state(ckpt["rng"])
         hist, best, step = ckpt["hist"], ckpt["best"], ckpt["step"]
+        run_loss = ckpt.get("run_loss", 0.0)                              # 記録の間隔の途中までの損失の合計
         start = ckpt["epoch"] + 1
         print(f"epoch {ckpt['epoch']} の終わりから再開")
     else:
@@ -136,11 +137,11 @@ def main(argv=None):
         val = validate(net, val_images, val_rates, args.val_seed, device)
         hist["val"].append({"epoch": 0, "step": 0, "psnr": val, **layer_params(net)})
         print(f"epoch 0  検証 PSNR {val}")
-        best, step, start = sum(val.values()) / len(val), 0, 1
+        best, step, start, run_loss = sum(val.values()) / len(val), 0, 1, 0.0
         torch.save({"model": net.state_dict(), "args": vars(args), "epoch": 0, "val": val}, f"{args.out}/best.pt")
 
     # 4. 学習
-    t0, step0, run_loss, time0 = time.time(), step, 0.0, hist["time_sec"]
+    t0, step0, time0 = time.time(), step, hist["time_sec"]
     done = False
     for epoch in range(start, args.epochs + 1):
         perm = torch.randperm(patches.shape[0], generator=g)
@@ -184,7 +185,7 @@ def main(argv=None):
             torch.save(ckpt, f"{args.out}/best.pt")
         # last.pt には再開用の状態も入れる
         torch.save({**ckpt, "opt": opt.state_dict(), "rng": g.get_state(), "hist": hist,
-                    "best": best, "step": step}, f"{args.out}/last.pt")
+                    "best": best, "step": step, "run_loss": run_loss}, f"{args.out}/last.pt")
         with open(f"{args.out}/history.json", "w") as f:
             json.dump(hist, f, indent=2, ensure_ascii=False)
         save_curves(hist, f"{args.out}/curves.png")
