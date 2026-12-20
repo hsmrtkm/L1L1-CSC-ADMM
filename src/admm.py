@@ -142,3 +142,41 @@ def admm_l1l1(s, Dhat, lam, rho, n_iter, log_every=10, mu=0.0, wl1=None, wgr=Non
             break
 
     return x, Dx, history
+
+def admm_l2(s, Dhat, lam, rho, n_iter, mu=0.0, wl1=None, wgr=None):
+    """min_x ½‖Dx − s‖₂² + λ Σ_m w_m ‖x_m‖₁ + (μ/2) Σ_m w_gr,m ‖∇x_m‖² を ADMM で解く(L2 データ項)。
+
+    補助変数は z1 = x だけ(データ項が 2 乗なので z0 は要らない)。双対変数 u1 はスケール付き(= 乗数/ρ)。
+        x  : (DᵀD + ρI + μ diag(w_gr) GᵀG) x = Dᵀs + ρ(z1 − u1)
+        z1 = S_{λ w/ρ}(x + u1)
+        u1 ← u1 + x − z1
+    s: (B, 1, H, W)、Dhat: (K, H, W)、wl1・wgr: (K,)(省略時は w = 1、w_gr = 0)
+    例(Wohlberg [1] の Cn. A):フィルタを [インパルス(低周波用), インパルス(ノイズ用), 辞書…] にして
+        wl1 = [0, α, 1, …]、wgr = [1, 0, 0, …]。復元画像は Dx からノイズ用マップ x_1 を引いたもの。
+    返り値: x (B, K, H, W)、Dx (B, 1, H, W)(どちらも最後の反復の x から計算)
+    """
+    from src.ops import apply_D, apply_Dt, soft_threshold, grad_fft_sq
+    if n_iter < 1:
+        raise ValueError("n_iter は 1 以上にする")
+    if rho <= 0:
+        raise ValueError("rho は正にする")
+    B, _, H, W = s.shape
+    K = Dhat.shape[0]
+    rdt = Dhat.real.dtype
+    wl1 = torch.ones(K, dtype=rdt, device=s.device) if wl1 is None else torch.as_tensor(wl1, dtype=rdt, device=s.device)
+    wgr = torch.zeros(K, dtype=rdt, device=s.device) if wgr is None else torch.as_tensor(wgr, dtype=rdt, device=s.device)
+    if wl1.shape != (K,) or wgr.shape != (K,):
+        raise ValueError(f"wl1・wgr の形は ({K},) にする")
+
+    g2 = grad_fft_sq(H, W, device=s.device, dtype=rdt)
+    diag = rho + mu * wgr[:, None, None] * g2[None]                  # Λ = ρI + μ w_gr GᵀG (K, H, W)
+    thr1 = (lam / rho) * wl1[None, :, None, None]
+    Dts = apply_Dt(s, Dhat)                                           # Dᵀs は毎回同じなので先に計算
+
+    z1 = s.new_zeros(B, K, H, W)
+    u1 = s.new_zeros(B, K, H, W)
+    for _ in range(n_iter):
+        x = solve_x(Dts + rho * (z1 - u1), Dhat, diag)
+        z1 = soft_threshold(x + u1, thr1)
+        u1 = u1 + x - z1
+    return x, apply_D(x, Dhat)

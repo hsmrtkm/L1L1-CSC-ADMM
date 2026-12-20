@@ -22,7 +22,7 @@ from src.admm import admm_l1l1
 from src.data import list_images, load_gray_uint8
 from src.noise import add_salt_and_pepper
 from src.ops import filters_to_fft
-from src.unfolded import UnfoldedL1L1
+from src.unfolded import UnfoldedL1L1, UnfoldedL2
 from src.utils import load_dictionary, psnr, save_image, ssim
 
 
@@ -52,7 +52,8 @@ def load_model(path, device):
     """train_unfolded.py の best.pt / last.pt から深層展開モデルを作る"""
     ckpt = torch.load(path, weights_only=False, map_location="cpu")
     a, sd = ckpt["args"], ckpt["model"]
-    net = UnfoldedL1L1(sd["filters"], T=a["T"], per_layer=not a["shared"], pad=a["pad"])
+    cls = UnfoldedL2 if a.get("data_term", "l1") == "l2" else UnfoldedL1L1      # 古いチェックポイントは l1
+    net = cls(sd["filters"], T=a["T"], per_layer=not a["shared"], pad=a["pad"])
     net.load_state_dict(sd)
     return net.to(device).eval()
 
@@ -85,12 +86,12 @@ class ADMM:
 def timed(f, x, device):
     """f(x) とその処理時間 [秒](GPU は非同期なので、前後で同期してから測る)"""
     if str(device).startswith("cuda"):                 # cuda:0 なども
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
     t0 = time.time()
     with torch.no_grad():
         y = f(x)
     if str(device).startswith("cuda"):                 # cuda:0 なども
-        torch.cuda.synchronize()
+        torch.cuda.synchronize(device)
     return y, time.time() - t0
 
 

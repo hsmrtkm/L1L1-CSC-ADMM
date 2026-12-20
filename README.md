@@ -152,16 +152,17 @@ python -m pytest -q
 - `tests/test_ops.py` : $D$ と $D^\top$ が随伴になっているか、フィルタの中心合わせ、巡回畳み込みとの一致、ソフトしきい値
 - `tests/test_admm.py` : `solve_x` が密行列で解いた結果と一致するか、勾配演算子の周波数応答
 - `tests/test_admm_l1l1.py` : 目的関数の減少、主残差の収束、双対変数の上界 $\|u_0\|_\infty \le 1/\rho$・$\|u_1\|_\infty \le \lambda/\rho$、インパルスフィルタ + 勾配ペナルティ版の収束
+- `tests/test_admm_l2.py` : 比較手法の `admm_l2`(L2 データ項)。FISTA で解いた答えと目的関数の値が一致、ノイズ用マップがインパルスノイズを吸い取る
 - `tests/test_convergence.py` : 収束判定。許容誤差なしなら全反復を回す、判定しても $x$ が変わらない、止まった時点で両方の残差が許容誤差以下、許容誤差を厳しくすると反復が増え目的関数が収束値に近づく、双対残差が定義どおり
 - `tests/test_noise.py` : ノイズ率と値、同じ seed で同じノイズ、入力を書き換えない
-- `tests/test_unfolded.py` : 深層展開ネットワーク。学習前は T 回で止めた `admm_l1l1` と一致、層ごとの ρ、勾配、パディング、フィルタの射影
+- `tests/test_unfolded.py` : 深層展開ネットワーク。学習前は T 回で止めた `admm_l1l1` と一致、層ごとの ρ、勾配、パディング、フィルタの射影。比較手法 `UnfoldedL2` も、学習前は T 回で止めた `admm_l2` と一致、層ごとの ρ・α、勾配(最後の層の λ・α は構造上 0)、float32・12×12 のフィルタ。T < 1 はエラー
 - `tests/test_data.py` : パッチの切り出し(枚数と中身)、データ拡張の 8 通り、学習用・検証用の分割、`psnr_mean`
-- `tests/test_train.py` : 学習スクリプトが小さな人工データで数ステップ回って保存できる、学習前の検証 PSNR が従来 ADMM(T 回)と同じ、再開しても続けて学習したのと同じ結果になる、再開時に条件を変えるとエラー
-- `tests/test_tune.py` : λ・μ の探索が学習スクリプトと同じ検証画像・同じノイズを使っている(反復回数 = T で学習前の検証 PSNR と一致)
-- `tests/test_evaluate.py` : 最終評価で、学習前のモデル(T 層)と T 回で止めた従来 ADMM が同じ値になる(同じノイズ・同じ前処理)。保存する代表画像
-- `tests/test_gpu.py` : GPU で CPU と同じ結果になるか(ノイズ、`admm_l1l1`、深層展開の出力と勾配)、GPU と CPU をまたいだ学習の再開。GPU がないとスキップ
+- `tests/test_train.py` : 学習スクリプトが小さな人工データで数ステップ回って保存できる、学習前の検証 PSNR が従来 ADMM(T 回)と同じ、再開しても続けて学習したのと同じ結果になる、再開時に条件を変えるとエラー。`--data_term l2` の学習と再開、l2 で初期値を省略するとエラー、古い L1 のチェックポイントを l2 で再開するとエラー
+- `tests/test_tune.py` : λ・μ の探索が学習スクリプトと同じ検証画像・同じノイズを使っている(反復回数 = T で学習前の検証 PSNR と一致。`--data_term l2` でも)
+- `tests/test_evaluate.py` : 最終評価で、学習前のモデル(T 層)と T 回で止めた従来 ADMM が同じ値になる(同じノイズ・同じ前処理)。保存する代表画像。L2 版のチェックポイントを `UnfoldedL2` として読み込む
+- `tests/test_gpu.py` : GPU で CPU と同じ結果になるか(ノイズ、`admm_l1l1`・`admm_l2`、深層展開(L1・L2)の出力と勾配)、GPU と CPU をまたいだ学習の再開。GPU がないとスキップ
 
-現在 60 個(test_ops 7、test_admm 6、test_admm_l1l1 6、test_convergence 5、test_noise 6、test_unfolded 9、test_data 8、test_train 5、test_tune 1、test_evaluate 2、test_gpu 5)。全部で 30 秒ほどかかる。GPU がない PC では `55 passed, 5 skipped` が正常。
+現在 79 個(test_ops 7、test_admm 6、test_admm_l1l1 6、test_admm_l2 4、test_convergence 5、test_noise 6、test_unfolded 17、test_data 8、test_train 8、test_tune 2、test_evaluate 3、test_gpu 7)。全部で 45 秒ほどかかる。GPU がない PC では `72 passed, 7 skipped` が正常。
 
 ### 動作確認(ランダムな問題で ADMM を回す)
 
@@ -248,7 +249,8 @@ Train400 から `--n_val` 枚(既定 10 枚)を検証用に分け、残り 390 �
 | `--resume` | なし | `--out` の `last.pt` から再開する(同じ引数で実行。`--epochs`・`--device`・`--out` は変えてよい。GPU で保存したものを CPU で再開してもよい) |
 | `--max_steps` | なし | この回数で打ち切る(動作確認用) |
 | `--batch`, `--patch`, `--stride` | 8, 64, 10 | バッチ、パッチの大きさ、切り出しの間隔 |
-| `--lr_scalar`, `--lr_filter` | 1e-2, 1e-4 | λ・μ・ρ とフィルタの学習率 |
+| `--lr_scalar`, `--lr_filter` | 1e-2, 1e-4 | λ・μ・ρ(l2 では α も)とフィルタの学習率 |
+| `--data_term`, `--alpha` | l1, なし | `l2` にすると比較手法(L2 データ項 + ノイズ用インパルスフィルタ、`UnfoldedL2`)を学習する。`--alpha` はノイズ用マップの重み α の初期値。**l2 では `--lam`・`--mu`・`--rho`・`--alpha` を必ず指定する**(L1 用の既定値だと λ・α の勾配が 0 になるため。`tune_admm.py --data_term l2` で決めた値を渡す) |
 | `--no_aug` | なし | データ拡張をしない |
 | `--n_val`, `--val_rates`, `--val_seed` | 10, 自動, 0 | 検証の枚数・ノイズ率・ノイズの種 |
 | `--device` | 自動 | `cuda` / `cpu` |
@@ -262,6 +264,12 @@ python -m experiments.tune_admm --rate 0.3 --lam 2.0 2.25 2.5 --mu 10 15 20 --ou
 ```
 
 深層展開の検証と同じ画像・同じノイズで、λ と μ の全組み合わせの PSNR(200 反復、1 枚ずつの平均)を計算し、`results.json` に保存する。1 組み合わせ CPU で約 2 分。
+
+`--data_term l2` にすると、比較手法(L2 データ項 + ノイズ用インパルスフィルタ)の λ・α・μ を探す(ρ の既定は 1)。L2 版の深層展開の初期値を決めるためのもの:
+
+```bash
+python -m experiments.tune_admm --data_term l2 --rate 0.3 --out results/tune_admm_l2_r30
+```
 
 ### 最終評価(テスト画像)
 
@@ -277,9 +285,9 @@ Set12・BSD68 で、ノイズ率 10・30・50・70% のノイズ画像(画像 i 
 L1L1-CSC-ADMM/
 ├── src/
 │   ├── ops.py      # FFT による畳み込み D・随伴 Dᵀ、ソフトしきい値、勾配の周波数応答
-│   ├── admm.py     # solve_x(Sherman–Morrison による x 更新)、admm_l1l1(ADMM 本体)
+│   ├── admm.py     # solve_x(Sherman–Morrison による x 更新)、admm_l1l1(ADMM 本体)、admm_l2(比較手法)
 │   ├── noise.py    # salt & pepper ノイズの付加
-│   ├── unfolded.py # 深層展開ネットワーク UnfoldedL1L1、フィルタの射影
+│   ├── unfolded.py # 深層展開ネットワーク UnfoldedL1L1、比較手法 UnfoldedL2、フィルタの射影
 │   ├── data.py     # 学習データ(検証用の分割、パッチの切り出し、データ拡張)
 │   └── utils.py    # 画像・辞書の読み込み、PSNR / SSIM、画像の保存
 ├── experiments/
@@ -287,7 +295,7 @@ L1L1-CSC-ADMM/
 │   ├── run_baseline.py  # 1 枚の画像でのノイズ除去実験
 │   ├── download_data.py # Train400・Set12・BSD68 を DnCNN の GitHub から取得
 │   ├── train_unfolded.py # 深層展開ネットワークの学習
-│   ├── tune_admm.py     # 従来 ADMM の λ・μ を検証用画像で探索
+│   ├── tune_admm.py     # 従来 ADMM の λ・μ(l2 では λ・α・μ)を検証用画像で探索
 │   └── evaluate.py      # テスト画像(Set12・BSD68)での最終評価
 ├── tests/          # pytest のテスト
 ├── dictionaries/   # 学習済み辞書(G_12x12x36.npy: 12×12 のフィルタ 36 枚)

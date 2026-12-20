@@ -43,3 +43,22 @@ def test_rejects_duplicate_model_names(tmp_path):
     with pytest.raises(ValueError, match="tr"):
         eval_main(["--sets", str(tmp_path / "train"), "--models", ckpt, ckpt, "--no_admm",
                    "--device", "cpu", "--out", str(tmp_path / "ev")])
+
+
+def test_loads_l2_checkpoint(tmp_path):
+    """--data_term l2 で学習したチェックポイントは UnfoldedL2 として読み込まれ、学習時の検証と同じ PSNR を出す"""
+    import torch
+    from experiments.evaluate import load_model
+    from experiments.train_unfolded import validate
+    from src.data import list_images, load_gray_uint8, split_train_val
+    from src.unfolded import UnfoldedL2
+    args = _setup(tmp_path)
+    train_main(args + ["--max_steps", "1", "--epochs", "0", "--data_term", "l2", "--lam", "0.05", "--mu", "0.3",
+                       "--rho", "1", "--alpha", "0.5", "--out", str(tmp_path / "tr")])
+    net = load_model(str(tmp_path / "tr" / "best.pt"), "cpu")
+    assert isinstance(net, UnfoldedL2)
+    assert abs(net.alpha_of_layer(0).item() - 0.5) < 1e-5
+    _, val = split_train_val(list_images(str(tmp_path / "train")), 2, 0)
+    v = validate(net, [load_gray_uint8(p) for p in val], [0.3], 0, "cpu")
+    saved = torch.load(tmp_path / "tr" / "best.pt", weights_only=False)["val"]   # 学習前の検証 PSNR
+    assert abs(v["0.3"] - saved["0.3"]) < 1e-6

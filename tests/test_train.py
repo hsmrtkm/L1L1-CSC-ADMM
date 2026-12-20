@@ -110,3 +110,45 @@ def test_resume_when_log_interval_does_not_divide_epoch(tmp_path):
     hb = json.loads((tmp_path / "b" / "history.json").read_text())
     assert [h["step"] for h in ha["train"]] == [3, 6, 9, 12, 15]
     assert ha["train"] == hb["train"]
+
+
+L2_ARGS = ["--data_term", "l2", "--lam", "0.05", "--mu", "0.3", "--rho", "1", "--alpha", "0.5"]
+
+
+def test_train_l2_runs_and_resumes(tmp_path):
+    """--data_term l2 で学習でき、再開しても続けて学習したのと同じ結果になる。最後以外の層の α は学習で動く"""
+    args = _setup(tmp_path) + L2_ARGS
+    main(args + ["--epochs", "2", "--out", str(tmp_path / "a")])
+    main(args + ["--epochs", "1", "--out", str(tmp_path / "b")])
+    main(args + ["--epochs", "2", "--out", str(tmp_path / "b"), "--resume"])
+    a = torch.load(tmp_path / "a" / "last.pt", weights_only=False)
+    b = torch.load(tmp_path / "b" / "last.pt", weights_only=False)
+    for k in a["model"]:
+        assert torch.equal(a["model"][k], b["model"][k]), k
+    alpha = json.loads((tmp_path / "a" / "history.json").read_text())["val"]
+    assert all(x != y for x, y in zip(alpha[0]["alpha"][:-1], alpha[-1]["alpha"][:-1]))
+    assert alpha[0]["alpha"][-1] == alpha[-1]["alpha"][-1]              # 最後の層は勾配 0 で動かない
+
+
+def test_l2_requires_initial_values(tmp_path):
+    """--data_term l2 で λ・μ・ρ・α のどれかを省略するとエラー(L1 用の値で学習が止まるのを防ぐ。コードレビュー H-1)"""
+    import pytest
+    args = _setup(tmp_path) + ["--data_term", "l2", "--lam", "0.05", "--mu", "0.3", "--rho", "1"]
+    with pytest.raises(SystemExit):
+        main(args + ["--max_steps", "1", "--out", str(tmp_path / "a")])
+    assert not (tmp_path / "a").exists()
+
+
+def test_resume_rejects_old_l1_ckpt_with_l2(tmp_path):
+    """data_term がない古い L1 のチェックポイントを --data_term l2 で再開しようとするとエラー(コードレビュー M-2)"""
+    import pytest
+    args = _setup(tmp_path)
+    out = tmp_path / "old_l1"
+    main(args + ["--epochs", "1", "--out", str(out)])
+    ckpt = torch.load(out / "last.pt", weights_only=False)
+    ckpt["args"].pop("data_term")
+    ckpt["args"].pop("alpha")
+    torch.save(ckpt, out / "last.pt")
+    with pytest.raises(ValueError, match="data_term"):
+        main(args + L2_ARGS + ["--epochs", "2", "--out", str(out), "--resume"])
+    main(args + ["--epochs", "2", "--out", str(out), "--resume"])        # l1 のままなら古いものでも再開できる

@@ -1,9 +1,11 @@
-"""深層展開ネットワーク UnfoldedL1L1 の学習
+"""深層展開ネットワーク UnfoldedL1L1(--data_term l2 なら比較手法の UnfoldedL2)の学習
 
 例(ノイズ率 30% 専用モデル、T = 10):
     python -m experiments.train_unfolded --rate 0.3 --epochs 1 --out results/unfolded_T10_r30
 例(ノイズ率 10〜50% のランダムで学習する 1 つのモデル):
     python -m experiments.train_unfolded --rate_range 0.1 0.5 --out results/unfolded_T10_r10-50
+例(比較手法の L2 版。初期値は tune_admm.py --data_term l2 で決めた値を必ず渡す):
+    python -m experiments.train_unfolded --data_term l2 --lam 0.05 --mu 0.3 --rho 1 --alpha 0.5 --out results/unfolded_l2_T10_r30
 
 流れ:
     1. Train400 を学習用と検証用(--n_val 枚)に分け、学習用から 64×64 のパッチをストライド 10 で全部切り出す
@@ -33,7 +35,7 @@ import torch.nn.functional as F
 
 from src.data import list_images, load_gray_uint8, make_patches, random_augment, split_train_val
 from src.noise import add_salt_and_pepper
-from src.unfolded import UnfoldedL1L1
+from src.unfolded import UnfoldedL1L1, UnfoldedL2
 from src.utils import load_dictionary, psnr
 
 
@@ -55,30 +57,47 @@ def parse_args(argv=None):
     p.add_argument("--val_seed", type=int, default=0, help="検証のノイズの種(固定。画像 i には val_seed + i)")
     # モデル
     p.add_argument("--dict", default="dictionaries/G_12x12x36_proj.npy", help="辞書の初期値 (K, h, w)")
+    p.add_argument("--data_term", choices=["l1", "l2"], default="l1",
+                   help="l1: 提案手法(L1-L1)、l2: 比較手法(L2 データ項 + ノイズ用インパルスフィルタ)")
     p.add_argument("--T", type=int, default=10, help="層数")
-    p.add_argument("--shared", action="store_true", help="λ・μ・ρ を全層で共有する(省略時は層ごと)")
-    p.add_argument("--lam", type=float, default=2.5, help="λ の初期値")
-    p.add_argument("--mu", type=float, default=10.0, help="μ の初期値")
-    p.add_argument("--rho", type=float, default=10.0, help="ρ の初期値")
+    p.add_argument("--shared", action="store_true", help="λ・μ・ρ(l2 では α も)を全層で共有する(省略時は層ごと)")
+    p.add_argument("--lam", type=float, default=None, help="λ の初期値(l1 の省略時 2.5。l2 では必ず指定)")
+    p.add_argument("--mu", type=float, default=None, help="μ の初期値(l1 の省略時 10。l2 では必ず指定)")
+    p.add_argument("--rho", type=float, default=None, help="ρ の初期値(l1 の省略時 10。l2 では必ず指定)")
+    p.add_argument("--alpha", type=float, default=None, help="ノイズ用マップの重み α の初期値(l2 では必ず指定。l1 では使わない)")
     p.add_argument("--pad", type=int, default=None, help="反射パディングの幅(省略時はフィルタの大きさ = 12)")
     # 学習
     p.add_argument("--epochs", type=int, default=5, help="エポック数(まず 5 で検証 PSNR の伸びを見る。2026-12-11 決定)")
     p.add_argument("--resume", action="store_true", help="--out の last.pt から再開する")
     p.add_argument("--max_steps", type=int, default=None, help="この回数で打ち切る(動作確認用)")
     p.add_argument("--batch", type=int, default=8, help="バッチの大きさ")
-    p.add_argument("--lr_scalar", type=float, default=1e-2, help="λ・μ・ρ の学習率")
+    p.add_argument("--lr_scalar", type=float, default=1e-2, help="λ・μ・ρ(l2 では α も)の学習率")
     p.add_argument("--lr_filter", type=float, default=1e-4, help="フィルタの学習率")
     p.add_argument("--seed", type=int, default=0, help="学習の乱数の種(シャッフル・拡張・ノイズ)")
     p.add_argument("--log_every", type=int, default=100, help="損失を表示・記録する間隔(ステップ)")
     p.add_argument("--device", default=None, help="cuda / cpu(省略時は GPU があれば cuda)")
     p.add_argument("--out", default="results/unfolded", help="結果の保存先")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.data_term == "l2":
+        # L1 用の値のままだとしきい値が大きすぎて λ・α の勾配が 0 になるので、既定値は置かない(格子探索で決めた値を渡す)
+        missing = [f"--{k}" for k in ["lam", "mu", "rho", "alpha"] if getattr(args, k) is None]
+        if missing:
+            p.error("--data_term l2 では " + " ".join(missing) + " を指定する(tune_admm.py --data_term l2 で決めた値)")
+    else:
+        args.lam = 2.5 if args.lam is None else args.lam
+        args.mu = 10.0 if args.mu is None else args.mu
+        args.rho = 10.0 if args.rho is None else args.rho
+        args.alpha = None                                                 # l1 では使わないので記録しない
+    return args
 
 
 def layer_params(net):
     """層ごとの λ, μ, ρ の値(記録用)"""
     vals = [[v.item() for v in net.params_of_layer(k)] for k in range(net.T)]
-    return {name: [v[i] for v in vals] for i, name in enumerate(["lam", "mu", "rho"])}
+    out = {name: [v[i] for v in vals] for i, name in enumerate(["lam", "mu", "rho"])}
+    if isinstance(net, UnfoldedL2):
+        out["alpha"] = [net.alpha_of_layer(k).item() for k in range(net.T)]
+    return out
 
 
 @torch.no_grad()
@@ -110,10 +129,16 @@ def main(argv=None):
           f"検証 {len(val_paths)} 枚、device={device}")
 
     # 2. モデルと最適化手法(学習率はスカラーとフィルタで分ける)
-    net = UnfoldedL1L1(load_dictionary(args.dict), T=args.T, lam=args.lam, mu=args.mu, rho=args.rho,
-                       per_layer=not args.shared, pad=args.pad).to(device)
+    if args.data_term == "l2":
+        net = UnfoldedL2(load_dictionary(args.dict), T=args.T, lam=args.lam, mu=args.mu, rho=args.rho,
+                         alpha=args.alpha, per_layer=not args.shared, pad=args.pad).to(device)
+        scalars = [net.raw_lam, net.raw_mu, net.raw_rho, net.raw_alpha]
+    else:
+        net = UnfoldedL1L1(load_dictionary(args.dict), T=args.T, lam=args.lam, mu=args.mu, rho=args.rho,
+                           per_layer=not args.shared, pad=args.pad).to(device)
+        scalars = [net.raw_lam, net.raw_mu, net.raw_rho]
     opt = torch.optim.Adam([
-        {"params": [net.raw_lam, net.raw_mu, net.raw_rho], "lr": args.lr_scalar},
+        {"params": scalars, "lr": args.lr_scalar},
         {"params": [net.filters], "lr": args.lr_filter},
     ])
     g = torch.Generator().manual_seed(args.seed)                          # 学習の乱数(CPU)
@@ -194,7 +219,13 @@ def main(argv=None):
 
 
 def check_same_args(old, new):
-    """再開するときに、学習の条件が保存したときと同じか確かめる(変えてよいのは下の引数だけ)"""
+    """再開するときに、学習の条件が保存したときと同じか確かめる(変えてよいのは下の引数だけ)
+
+    data_term・alpha がない古いチェックポイント(L2 版を足す前)は l1 として扱う。
+    """
+    old_dt, new_dt = old.get("data_term", "l1"), new.get("data_term", "l1")
+    if old_dt != new_dt:
+        raise ValueError(f"保存したときと引数が違う: data_term={old_dt}→{new_dt}")
     free = {"epochs", "resume", "device", "max_steps", "log_every", "out"}
     diff = [k for k in old if k not in free and old[k] != new.get(k)]
     if diff:

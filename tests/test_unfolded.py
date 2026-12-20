@@ -161,3 +161,112 @@ def test_forward_without_padding():
         _, Dx = net.unrolled(s)
     assert out.shape == s.shape
     assert torch.equal(out, Dx)
+
+
+# ---------------- 比較手法 UnfoldedL2(L2 データ項 + ノイズ用インパルスフィルタ) ----------------
+
+@pytest.mark.parametrize("per_layer", [True, False])
+def test_l2_matches_admm_before_training(per_layer):
+    """学習前の UnfoldedL2 = 同じ値で T 回回した admm_l2(x と復元画像 Dx − x_1 が数値的に一致)"""
+    from src.admm import admm_l2
+    from src.unfolded import UnfoldedL2
+    filters, s = _problem()
+    net = UnfoldedL2(filters, T=10, lam=0.05, mu=0.3, rho=1.5, alpha=0.5, per_layer=per_layer)
+    with torch.no_grad():
+        x_net, out_net = net.unrolled(s)
+    M = filters.shape[0]
+    Dhat = filters_to_fft(net.all_filters().detach(), *s.shape[-2:])
+    x_ref, Dx_ref = admm_l2(s, Dhat, lam=0.05, rho=1.5, n_iter=10, mu=0.3,
+                            wl1=[0.0, 0.5] + [1.0] * M, wgr=[1.0, 0.0] + [0.0] * M)
+    assert net.all_filters().shape[0] == M + 2                       # インパルス 2 本 + 辞書
+    assert torch.allclose(x_net, x_ref, rtol=0, atol=1e-10)
+    assert torch.allclose(out_net, Dx_ref - x_ref[:, 1:2], rtol=0, atol=1e-10)
+
+
+def test_l2_layerwise_rho_matches_unscaled_reference():
+    """層ごとに λ・μ・ρ・α が違うとき、スケールなしの双対変数 y1 (= ρu1) で書いた ADMM と一致する"""
+    from src.unfolded import UnfoldedL2
+    filters, s = _problem(seed=1)
+    T = 5
+    net = UnfoldedL2(filters, T=T)
+    vals = {"raw_lam": [0.05, 0.1, 0.03, 0.08, 0.06], "raw_mu": [0.3, 1.0, 0.5, 2.0, 0.2],
+            "raw_rho": [1.0, 3.0, 0.5, 2.0, 1.5], "raw_alpha": [0.5, 0.2, 1.0, 0.3, 0.7]}
+    with torch.no_grad():
+        for name, v in vals.items():
+            getattr(net, name).copy_(torch.log(torch.expm1(torch.tensor(v))))
+        x_net, out_net = net.unrolled(s)
+
+    B, _, H, W = s.shape
+    Dhat = filters_to_fft(net.all_filters().detach(), H, W)
+    K = Dhat.shape[0]
+    g2 = grad_fft_sq(H, W)
+    z1 = torch.zeros(B, K, H, W)
+    y1 = torch.zeros(B, K, H, W)
+    for k in range(T):
+        lam, mu, rho, alpha = (vals[n][k] for n in ["raw_lam", "raw_mu", "raw_rho", "raw_alpha"])
+        w = torch.tensor([0.0, alpha] + [1.0] * (K - 2))[None, :, None, None]
+        diag = rho + mu * net.wgr[:, None, None] * g2[None]
+        x = solve_x(apply_Dt(s, Dhat) + rho * z1 - y1, Dhat, diag)
+        z1 = soft_threshold(x + y1 / rho, lam * w / rho)
+        y1 = y1 + rho * (x - z1)
+    assert torch.allclose(x_net, x, rtol=0, atol=1e-9)
+    assert torch.allclose(out_net, apply_D(x, Dhat) - x[:, 1:2], rtol=0, atol=1e-9)
+
+
+def test_l2_initial_alpha_and_gradients():
+    """α の初期値がちょうど指定した値になる。勾配は μ・ρ・フィルタと、最後以外の層の λ・α に流れる
+
+    出力は最後の層の x から作るので、最後の層の λ・α(z1 のしきい値にだけ使う)の勾配は 0 になる(作りの性質)。
+    """
+    from src.unfolded import UnfoldedL2
+    filters, s = _problem()
+    net = UnfoldedL2(filters, T=4, lam=0.05, mu=0.3, rho=1.0, alpha=0.5)
+    for k in range(4):
+        assert abs(net.alpha_of_layer(k).item() - 0.5) < 1e-12
+    net(s).pow(2).mean().backward()
+    for name in ["raw_mu", "raw_rho", "filters"]:
+        g = getattr(net, name).grad
+        assert torch.isfinite(g).all() and g.abs().sum() > 0, name
+    for name in ["raw_mu", "raw_rho"]:
+        assert (getattr(net, name).grad != 0).all(), name
+    for name in ["raw_lam", "raw_alpha"]:
+        g = getattr(net, name).grad
+        assert torch.isfinite(g).all(), name
+        assert (g[:-1] != 0).all(), name
+        assert g[-1] == 0, name
+
+
+def test_l2_shared_gradients():
+    """全層共有(per_layer=False)では λ・μ・ρ・α がそれぞれ 1 個で、どれにも勾配が流れる"""
+    from src.unfolded import UnfoldedL2
+    filters, s = _problem()
+    net = UnfoldedL2(filters, T=4, lam=0.05, mu=0.3, rho=1.0, alpha=0.5, per_layer=False)
+    net(s).pow(2).mean().backward()
+    for name in ["raw_lam", "raw_mu", "raw_rho", "raw_alpha"]:
+        g = getattr(net, name).grad
+        assert g.shape == (1,) and g.item() != 0, name
+
+
+@pytest.mark.parametrize("cls", ["l1", "l2"])
+def test_rejects_zero_layers(cls):
+    """T < 1 はエラーにする(以前はループが回らず、分かりにくいエラーになった。コードレビューの指摘)"""
+    from src.unfolded import UnfoldedL2
+    filters, _ = _problem()
+    with pytest.raises(ValueError):
+        (UnfoldedL2 if cls == "l2" else UnfoldedL1L1)(filters, T=0)
+
+
+def test_l2_float32_even_filters():
+    """本番と同じ float32・12×12(偶数)のフィルタでも、float64 の結果とほぼ同じになる"""
+    from src.unfolded import UnfoldedL2
+    g = torch.Generator().manual_seed(0)
+    filters = project_filters(torch.randn(6, 12, 12, generator=g))
+    s = torch.rand(2, 1, 40, 36, generator=g)
+    s[s < 0.15] = 0.0
+    s[s > 0.85] = 1.0
+    kw = dict(T=10, lam=0.05, mu=0.3, rho=1.0, alpha=0.5)
+    with torch.no_grad():
+        out64 = UnfoldedL2(filters, **kw)(s)
+        out32 = UnfoldedL2(filters.float(), **kw)(s.float())
+    assert out32.dtype == torch.float32
+    assert (out32.double() - out64).abs().max() < 1e-4
