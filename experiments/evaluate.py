@@ -53,7 +53,9 @@ def load_model(path, device):
     ckpt = torch.load(path, weights_only=False, map_location="cpu")
     a, sd = ckpt["args"], ckpt["model"]
     cls = UnfoldedL2 if a.get("data_term", "l1") == "l2" else UnfoldedL1L1      # 古いチェックポイントは l1
-    net = cls(sd["filters"], T=a["T"], per_layer=not a["shared"], pad=a["pad"])
+    # ρ の下限は state_dict に入らないので args から渡す(ない古いものは 0)。下限 < ρ の確認のため ρ の初期値も渡す
+    net = cls(sd["filters"], T=a["T"], rho=a["rho"], per_layer=not a["shared"], pad=a["pad"],
+              rho_min=a.get("rho_min", 0.0))
     net.load_state_dict(sd)
     return net.to(device).eval()
 

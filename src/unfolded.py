@@ -4,7 +4,7 @@
     x  : (DᵀD + Λ) x = Dᵀ(z0 + s − u0) + (z1 − u1)、 Λ = I + (μ/ρ) diag(β) GᵀG
     z0 = S_{1/ρ}(Dx − s + u0)、 z1_m = S_{λ w_m/ρ}(x_m + u1_m)
     u0 ← u0 + Dx − s − z0、 u1 ← u1 + x − z1
-学習するもの: 層ごと(または全層共有)の λ・μ・ρ(Softplus で正に保つ)と、全層共有の辞書フィルタ。
+学習するもの: 層ごと(または全層共有)の λ・μ・ρ(Softplus で正に保つ。ρ は ρ_min + Softplus で下限付き)と、全層共有の辞書フィルタ。
 固定するもの: 先頭のインパルスフィルタ(x0 用)、w = [0, 1, …, 1]、β = [1, 0, …, 0]。
 
 学習前(初期値のまま)のネットワークは、同じ値で n_iter = T 回回した admm_l1l1 と一致する。
@@ -43,12 +43,17 @@ class UnfoldedL1L1(nn.Module):
     lam, mu, rho: λ・μ・ρ の初期値(全層同じ値から始める)
     per_layer : True なら λ・μ・ρ を層ごとに持つ(T 個)。False なら全層で 1 個を共有
     pad       : forward で入力に付ける反射パディングの幅。None ならフィルタの大きさ max(h, w)
+    rho_min   : ρ の下限(学習しても ρ = rho_min + Softplus(raw) > rho_min)。0 なら下限なし(従来どおり)。
+                L2 版で ρ が小さくなりすぎ、学習パッチより大きな画像で崩れたため追加(2026-12-25)
     """
 
-    def __init__(self, filters, T=10, lam=2.5, mu=10.0, rho=10.0, per_layer=True, pad=None):
+    def __init__(self, filters, T=10, lam=2.5, mu=10.0, rho=10.0, per_layer=True, pad=None, rho_min=0.0):
         super().__init__()
         if T < 1:
             raise ValueError("T は 1 以上にする")
+        if rho_min < 0 or rho <= rho_min:
+            raise ValueError(f"0 ≤ rho_min < rho にする(rho={rho}, rho_min={rho_min})")
+        self.rho_min = float(rho_min)
         M, h, w = filters.shape
         dt, dev = filters.dtype, filters.device                        # 作るものはすべて filters と同じ dtype・デバイスに
         self.T = T
@@ -65,12 +70,12 @@ class UnfoldedL1L1(nn.Module):
         n = T if per_layer else 1
         self.raw_lam = nn.Parameter(torch.full((n,), inv_softplus(lam), dtype=dt, device=dev))
         self.raw_mu = nn.Parameter(torch.full((n,), inv_softplus(mu), dtype=dt, device=dev))
-        self.raw_rho = nn.Parameter(torch.full((n,), inv_softplus(rho), dtype=dt, device=dev))
+        self.raw_rho = nn.Parameter(torch.full((n,), inv_softplus(rho - self.rho_min), dtype=dt, device=dev))
 
     def params_of_layer(self, k):
-        """k 層目の (λ, μ, ρ)。全層共有なら k によらず同じ値"""
+        """k 層目の (λ, μ, ρ)。全層共有なら k によらず同じ値。ρ は rho_min より大きい"""
         i = k if self.raw_lam.numel() > 1 else 0
-        return F.softplus(self.raw_lam[i]), F.softplus(self.raw_mu[i]), F.softplus(self.raw_rho[i])
+        return F.softplus(self.raw_lam[i]), F.softplus(self.raw_mu[i]), self.rho_min + F.softplus(self.raw_rho[i])
 
     def all_filters(self):
         """インパルスフィルタ + 学習する辞書 = (M + 1, h, w)"""
@@ -138,12 +143,14 @@ class UnfoldedL2(UnfoldedL1L1):
         u1 ← u1 + x − z1
     復元画像 = Dx − x_1(ノイズ用マップの成分を除く)。
     学習するもの: L1 版と同じ λ・μ・ρ・辞書に加え、ノイズ用マップの重み α(層ごと、または全層共有)。
+    ρ が小さすぎると、データ項からは区別できない 2 本のインパルス(低周波用とノイズ用)の分け方が不安定になり、
+    学習パッチより大きな画像で崩れる(2026-12-23 の学習で確認)。そのため学習では rho_min で下限を付ける。
     ただし出力は最後の層の x から作るので、最後の層の λ・α は出力に効かず、勾配は 0(L1 版の λ も同じ)。
     学習前のネットワークは、同じ値で n_iter = T 回回した admm_l2 と一致する。
     """
 
-    def __init__(self, filters, T=10, lam=0.1, mu=1.0, rho=1.0, alpha=1.0, per_layer=True, pad=None):
-        super().__init__(filters, T=T, lam=lam, mu=mu, rho=rho, per_layer=per_layer, pad=pad)
+    def __init__(self, filters, T=10, lam=0.1, mu=1.0, rho=1.0, alpha=1.0, per_layer=True, pad=None, rho_min=0.0):
+        super().__init__(filters, T=T, lam=lam, mu=mu, rho=rho, per_layer=per_layer, pad=pad, rho_min=rho_min)
         M = filters.shape[0]
         dt, dev = filters.dtype, filters.device
         # 親クラスのバッファを置き換える(register_buffer で明示的に登録し直す)

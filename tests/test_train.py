@@ -152,3 +152,29 @@ def test_resume_rejects_old_l1_ckpt_with_l2(tmp_path):
     with pytest.raises(ValueError, match="data_term"):
         main(args + L2_ARGS + ["--epochs", "2", "--out", str(out), "--resume"])
     main(args + ["--epochs", "2", "--out", str(out), "--resume"])        # l1 のままなら古いものでも再開できる
+
+
+def test_rho_min_saved_loaded_and_checked_on_resume(tmp_path):
+    """--rho_min は記録され、評価の load_model で復元され、再開時に変えるとエラー。記録のない古いものは 0 扱い"""
+    import pytest
+    from experiments.evaluate import load_model
+    args = _setup(tmp_path)
+    out = tmp_path / "rm"
+    main(args + L2_ARGS + ["--rho_min", "0.3", "--epochs", "1", "--out", str(out)])
+    ckpt = torch.load(out / "last.pt", weights_only=False)
+    assert ckpt["args"]["rho_min"] == 0.3
+    net = load_model(str(out / "last.pt"), "cpu")
+    assert net.rho_min == 0.3
+    with torch.no_grad():
+        ref = torch.nn.functional.softplus(ckpt["model"]["raw_rho"]) + 0.3
+    assert torch.allclose(torch.stack([net.params_of_layer(k)[2] for k in range(net.T)]), ref)
+    with pytest.raises(ValueError, match="rho_min"):
+        main(args + L2_ARGS + ["--epochs", "2", "--out", str(out), "--resume"])
+    # rho_min を記録していない古い L1 のチェックポイントは、下限なしとして読み込み・再開できる
+    out1 = tmp_path / "old"
+    main(args + ["--epochs", "1", "--out", str(out1)])
+    c1 = torch.load(out1 / "last.pt", weights_only=False)
+    c1["args"].pop("rho_min")
+    torch.save(c1, out1 / "last.pt")
+    assert load_model(str(out1 / "last.pt"), "cpu").rho_min == 0.0
+    main(args + ["--epochs", "2", "--out", str(out1), "--resume"])

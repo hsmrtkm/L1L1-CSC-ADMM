@@ -270,3 +270,40 @@ def test_l2_float32_even_filters():
         out32 = UnfoldedL2(filters.float(), **kw)(s.float())
     assert out32.dtype == torch.float32
     assert (out32.double() - out64).abs().max() < 1e-4
+
+
+@pytest.mark.parametrize("cls", ["l1", "l2"])
+def test_rho_min_lower_bound(cls):
+    """rho_min を付けると、初期値は ρ のまま、raw をどれだけ小さくしても ρ > rho_min(2026-12-25 追加)"""
+    from src.unfolded import UnfoldedL2
+    filters, _ = _problem()
+    net = (UnfoldedL2(filters, T=3, rho=1.0, rho_min=0.3) if cls == "l2"
+           else UnfoldedL1L1(filters, T=3, rho=1.0, rho_min=0.3))
+    assert abs(net.params_of_layer(0)[2].item() - 1.0) < 1e-10
+    with torch.no_grad():
+        net.raw_rho.fill_(-50.0)
+    assert all(net.params_of_layer(k)[2].item() >= 0.3 for k in range(3))
+    assert net.params_of_layer(0)[2].item() < 0.3 + 1e-10
+
+
+def test_rho_min_keeps_matching_admm():
+    """rho_min を付けても、学習前は同じ ρ で回した admm_l2 と一致する"""
+    from src.admm import admm_l2
+    from src.unfolded import UnfoldedL2
+    filters, s = _problem()
+    net = UnfoldedL2(filters, T=10, lam=0.05, mu=0.3, rho=1.5, alpha=0.5, rho_min=0.3)
+    with torch.no_grad():
+        x_net, _ = net.unrolled(s)
+    M = filters.shape[0]
+    Dhat = filters_to_fft(net.all_filters().detach(), *s.shape[-2:])
+    x_ref, _ = admm_l2(s, Dhat, lam=0.05, rho=1.5, n_iter=10, mu=0.3,
+                       wl1=[0.0, 0.5] + [1.0] * M, wgr=[1.0, 0.0] + [0.0] * M)
+    assert torch.allclose(x_net, x_ref, rtol=0, atol=1e-10)
+
+
+@pytest.mark.parametrize("rho, rho_min", [(1.0, 1.0), (1.0, 2.0), (1.0, -0.1)])
+def test_rejects_bad_rho_min(rho, rho_min):
+    """ρ の初期値が下限以下、または下限が負ならエラー"""
+    filters, _ = _problem()
+    with pytest.raises(ValueError, match="rho_min"):
+        UnfoldedL1L1(filters, T=2, rho=rho, rho_min=rho_min)

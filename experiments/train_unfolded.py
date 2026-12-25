@@ -5,7 +5,7 @@
 例(ノイズ率 10〜50% のランダムで学習する 1 つのモデル):
     python -m experiments.train_unfolded --rate_range 0.1 0.5 --out results/unfolded_T10_r10-50
 例(比較手法の L2 版。初期値は tune_admm.py --data_term l2 で決めた値を必ず渡す):
-    python -m experiments.train_unfolded --data_term l2 --lam 0.05 --mu 0.3 --rho 1 --alpha 0.5 --out results/unfolded_l2_T10_r30
+    python -m experiments.train_unfolded --data_term l2 --lam 0.05 --mu 0.3 --rho 1 --rho_min 0.3 --alpha 0.5 --out results/unfolded_l2_T10_r30
 
 流れ:
     1. Train400 を学習用と検証用(--n_val 枚)に分け、学習用から 64×64 のパッチをストライド 10 で全部切り出す
@@ -64,6 +64,8 @@ def parse_args(argv=None):
     p.add_argument("--lam", type=float, default=None, help="λ の初期値(l1 の省略時 2.5。l2 では必ず指定)")
     p.add_argument("--mu", type=float, default=None, help="μ の初期値(l1 の省略時 10。l2 では必ず指定)")
     p.add_argument("--rho", type=float, default=None, help="ρ の初期値(l1 の省略時 10。l2 では必ず指定)")
+    p.add_argument("--rho_min", type=float, default=0.0,
+                   help="ρ の下限(学習中も ρ > rho_min に保つ)。0 なら下限なし。L2 版は ρ が小さくなりすぎて大きな画像で崩れたので付ける")
     p.add_argument("--alpha", type=float, default=None, help="ノイズ用マップの重み α の初期値(l2 では必ず指定。l1 では使わない)")
     p.add_argument("--pad", type=int, default=None, help="反射パディングの幅(省略時はフィルタの大きさ = 12)")
     # 学習
@@ -131,11 +133,11 @@ def main(argv=None):
     # 2. モデルと最適化手法(学習率はスカラーとフィルタで分ける)
     if args.data_term == "l2":
         net = UnfoldedL2(load_dictionary(args.dict), T=args.T, lam=args.lam, mu=args.mu, rho=args.rho,
-                         alpha=args.alpha, per_layer=not args.shared, pad=args.pad).to(device)
+                         alpha=args.alpha, per_layer=not args.shared, pad=args.pad, rho_min=args.rho_min).to(device)
         scalars = [net.raw_lam, net.raw_mu, net.raw_rho, net.raw_alpha]
     else:
         net = UnfoldedL1L1(load_dictionary(args.dict), T=args.T, lam=args.lam, mu=args.mu, rho=args.rho,
-                           per_layer=not args.shared, pad=args.pad).to(device)
+                           per_layer=not args.shared, pad=args.pad, rho_min=args.rho_min).to(device)
         scalars = [net.raw_lam, net.raw_mu, net.raw_rho]
     opt = torch.optim.Adam([
         {"params": scalars, "lr": args.lr_scalar},
@@ -222,10 +224,14 @@ def check_same_args(old, new):
     """再開するときに、学習の条件が保存したときと同じか確かめる(変えてよいのは下の引数だけ)
 
     data_term・alpha がない古いチェックポイント(L2 版を足す前)は l1 として扱う。
+    rho_min がない古いチェックポイントは下限なし(0)として扱う。
     """
     old_dt, new_dt = old.get("data_term", "l1"), new.get("data_term", "l1")
     if old_dt != new_dt:
         raise ValueError(f"保存したときと引数が違う: data_term={old_dt}→{new_dt}")
+    old_rm, new_rm = old.get("rho_min", 0.0), new.get("rho_min", 0.0)
+    if old_rm != new_rm:
+        raise ValueError(f"保存したときと引数が違う: rho_min={old_rm}→{new_rm}")
     free = {"epochs", "resume", "device", "max_steps", "log_every", "out"}
     diff = [k for k in old if k not in free and old[k] != new.get(k)]
     if diff:
