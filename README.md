@@ -160,9 +160,10 @@ python -m pytest -q
 - `tests/test_train.py` : 学習スクリプトが小さな人工データで数ステップ回って保存できる、学習前の検証 PSNR が従来 ADMM(T 回)と同じ、再開しても続けて学習したのと同じ結果になる、再開時に条件を変えるとエラー。`--data_term l2` の学習と再開、l2 で初期値を省略するとエラー、古い L1 のチェックポイントを l2 で再開するとエラー、`--rho_min` の記録・読み込みと再開時の確認
 - `tests/test_tune.py` : λ・μ の探索が学習スクリプトと同じ検証画像・同じノイズを使っている(反復回数 = T で学習前の検証 PSNR と一致。`--data_term l2` でも)
 - `tests/test_evaluate.py` : 最終評価で、学習前のモデル(T 層)と T 回で止めた従来 ADMM が同じ値になる(同じノイズ・同じ前処理)。保存する代表画像。L2 版のチェックポイントを `UnfoldedL2` として読み込む
+- `tests/test_figures.py` : 発表用の図と表(`make_figures.py`)が、小さな偽の評価結果からすべて作られる
 - `tests/test_gpu.py` : GPU で CPU と同じ結果になるか(ノイズ、`admm_l1l1`・`admm_l2`、深層展開(L1・L2)の出力と勾配)、GPU と CPU をまたいだ学習の再開。GPU がないとスキップ
 
-現在 86 個(test_ops 7、test_admm 6、test_admm_l1l1 6、test_admm_l2 4、test_convergence 5、test_noise 6、test_unfolded 23、test_data 8、test_train 9、test_tune 2、test_evaluate 3、test_gpu 7)。全部で 50 秒ほどかかる。GPU がない PC では `79 passed, 7 skipped` が正常。
+現在 87 個(test_ops 7、test_admm 6、test_admm_l1l1 6、test_admm_l2 4、test_convergence 5、test_noise 6、test_unfolded 23、test_data 8、test_train 9、test_tune 2、test_evaluate 3、test_figures 1、test_gpu 7)。全部で 50 秒ほどかかる。GPU がない PC では `80 passed, 7 skipped` が正常。
 
 ### 動作確認(ランダムな問題で ADMM を回す)
 
@@ -280,6 +281,14 @@ python -m experiments.evaluate --models results/unfolded_T10_r30/best.pt --out r
 
 Set12・BSD68 で、ノイズ率 10・30・50・70% のノイズ画像(画像 i に seed = i で固定)を、従来 ADMM(λ=2.5、μ=10、ρ=10、収束まで)と `--models` の学習済みモデル(複数可。名前はフォルダ名)で復元し、PSNR・SSIM・1 枚あたりの時間を計算する。保存するもの:`results.json`(1 枚ずつの値と平均)、`summary.md`(平均の表)、`images/`(代表画像 cameraman の全手法・全ノイズ率の復元画像)。収束までの従来 ADMM が重いので、Colab の GPU で回す。
 
+### 発表用の図と表
+
+```bash
+python -m experiments.make_figures --eval results/eval_l2 --out results/figures
+```
+
+`evaluate.py` の結果から、ノイズ率と PSNR の折れ線(30% で学習・10〜50% で学習のモデルごと)、L1 版の層数の比較、代表画像の復元画像と拡大図(`--img_rates` のノイズ率ごと、拡大範囲は `--crop`)、平均 PSNR・SSIM の表(画像と Markdown)を作る。CPU で数秒。
+
 ## ディレクトリ構成
 
 ```
@@ -297,7 +306,8 @@ L1L1-CSC-ADMM/
 │   ├── download_data.py # Train400・Set12・BSD68 を DnCNN の GitHub から取得
 │   ├── train_unfolded.py # 深層展開ネットワークの学習
 │   ├── tune_admm.py     # 従来 ADMM の λ・μ(l2 では λ・α・μ)を検証用画像で探索
-│   └── evaluate.py      # テスト画像(Set12・BSD68)での最終評価
+│   ├── evaluate.py      # テスト画像(Set12・BSD68)での最終評価
+│   └── make_figures.py  # 発表用の図と表(evaluate.py の結果から)
 ├── tests/          # pytest のテスト
 ├── dictionaries/   # 学習済み辞書(G_12x12x36.npy: 12×12 のフィルタ 36 枚)
 ├── data/           # 入力画像(git 管理外。各自で置く)
